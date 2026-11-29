@@ -5225,7 +5225,7 @@ static void ZSUID_HotFieldInvalidate(void) {
 
 static BOOL ZSUID_HotFieldResolve(void) {
     if (!gUIDHotPanelClass) {
-        gUIDHotPanelClass = [IL2CppBridge classNamed:"LowerControlUIPanel"
+        gUIDHotPanelClass = [IL2CppBridge classNamed:"LowerControlUIPanelLeftMenuView"
                                           inNamespace:"MainUI"
                                      assemblyContains:"Assembly-CSharp"];
         if (!gUIDHotPanelClass) return NO;
@@ -5646,7 +5646,7 @@ typedef struct {
     { NS, CLS, METHOD, ARGC, (void *)ZSSiteHook_##NAME, (void **)&gZSSiteOrig_##NAME, UID, NO }
 
 static ZSSiteHook gZSSites[] = {
-    ZS_SITE("MainUI", "LowerControlUIPanel", "UpdateUserInfo", 1, UpdateUserInfo, YES),
+    ZS_SITE("MainUI", "LowerControlUIPanelLeftMenuView", "UpdateUserInfo", 1, UpdateUserInfo, YES),
     ZS_SITE("MainUI", "UserInfoCard", "SetIntroductionText", 2, SetIntroductionText, NO),
     ZS_SITE("", "LoadingSceneManager", "SetHintText", 0, SetHintText, NO),
     ZS_SITE("UnityEngine.Rendering", "VolumeManager", "Update", 3, VolumeUpdate, NO),
@@ -5661,6 +5661,7 @@ static ZSSiteHook gZSSites[] = {
 };
 
 static BOOL gZSSitesLogged[sizeof(gZSSites) / sizeof(gZSSites[0])];
+static const char *gZSSitesFailReason[sizeof(gZSSites) / sizeof(gZSSites[0])];
 
 static void ZSSite_InstallAll(void) {
     BOOL uidAll = YES;
@@ -5678,6 +5679,15 @@ static void ZSSite_InstallAll(void) {
             if (site->installed && !gZSSitesLogged[i]) {
                 gZSSitesLogged[i] = YES;
                 ZLog(@"[ZSHook] patched site %s.%s hooked", site->className, site->methodName);
+            }
+            if (!site->installed) {
+                const char *assembly = !strcmp(site->className, "VolumeManager") ? "Unity.RenderPipelines.Core.Runtime" : "Assembly-CSharp";
+                const char *reason = zs_hook_site_failure_reason(site->namespaze, site->className, assembly,
+                                                                 site->methodName, site->argCount);
+                if (reason != gZSSitesFailReason[i]) {
+                    gZSSitesFailReason[i] = reason;
+                    ZLog(@"[ZSHook] patched site %s.%s not installed: %s", site->className, site->methodName, reason);
+                }
             }
         }
         if (site->uidGroup && !site->installed) uidAll = NO;

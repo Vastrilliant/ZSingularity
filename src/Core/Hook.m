@@ -137,6 +137,21 @@ BOOL zs_hook_site_named(const char *namespaze, const char *className, const char
     return zs_hook_patched_method(method, replacement, original);
 }
 
+const char *zs_hook_site_failure_reason(const char *namespaze, const char *className, const char *assemblyContains,
+                                        const char *methodName, int argCount) {
+    void *klass = [IL2CppBridge classNamed:className inNamespace:namespaze assemblyContains:assemblyContains];
+    if (!klass) return "class not found";
+    const void *method = [IL2CppBridge methodOnClass:klass name:methodName argCount:argCount];
+    if (!method) return "method not found";
+    void *function = __atomic_load_n((void **)method, __ATOMIC_ACQUIRE);
+    if (!function) return "method has no native body";
+    uintptr_t cave = 0;
+    void **slot = NULL;
+    if (!zs_hook_decode_site(function, &cave, &slot)) return "entry is not a patched site";
+    if (!zs_hook_address_writable(slot)) return "hook slot is not writable";
+    return "unknown";
+}
+
 void zs_hook_mark_armed(ZSHookID hook) {
     if (hook < 0 || hook >= ZSHookIDCount) return;
     BOOL first = NO;

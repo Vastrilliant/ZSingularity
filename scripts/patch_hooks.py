@@ -15,13 +15,13 @@ ADRP_X16_BASE = 0x90000010
 PAGE = 0x1000
 
 TARGETS = [
-    ("MainUI.LowerControlUIPanel.UpdateUserInfo",
-     "d10183ff6d0123e9a9025ff8a90357f6a9044ff4a9057bfd910143fdaa0103f4"
-     "aa0003f39003b955394846a837000308d0039220910e8000974fbd21f00394a0"
-     "91382000974fbd1e900394c091050000974fbd1b900394c09103e000974fbd18"
-     "90039260913c2000974fbd159003982091296000974fbd12f0039740911dc000"
-     "974fbd0f52800028390846a8b4001454f0039748911dc108f9404275b9402289"
-     "b9000be9f9400101910023e0d2800002951b4529b4001315aa0003e1f00394b6"),
+    ("MainUI.LowerControlUIPanelLeftMenuView.UpdateUserInfo",
+     "6dbb23e9a9015ff8a90257f6a9034ff4a9047bfd910103fdaa0103f3aa0003f4"
+     "b003fb5539652aa8370001889003d2a091072000974138489003d2a091156000"
+     "97413845b003d2a0910b8000974138425280002839252aa8b40004f3b003d2b6"
+     "910b82d6f9401295f94002c0b940e408340004e8aa1503e0d2800001d2800002"
+     "9567913035000500f9401695f94002c0b940e408340007c8aa1503e0d2800001"
+     "d280000295679127350007e0f9401a95f94002c0b940e408340008c8aa1503e0"),
     ("MainUI.UserInfoCard.SetIntroductionText",
      "a9bc5ff8a90157f6a9024ff4a9037bfd9100c3fdaa0203f4aa0103f5aa0003f3"
      "f003b5763959bac837000128f00390e09103e000974dd8e290038ea091144000"
@@ -296,6 +296,17 @@ def main():
             cave_limit = text["vmaddr"] + min(text["vmsize"], text["filesize"])
             slot_va = (data["used_end"] + 7) & ~7
             slot_limit = data["vmaddr"] + data["vmsize"]
+            while cave_va + CAVE_STRIDE <= cave_limit:
+                used_off = va_to_off(segments, cave_va)
+                if used_off is None:
+                    break
+                used = struct.unpack_from("<12I", buf, used_off)
+                if not any(used):
+                    break
+                if (used[0] & 0x9F00001F) != ADRP_X16_BASE or (used[1] & 0xFFC003FF) != LDR_X16_BASE:
+                    break
+                slot_va = max(slot_va, decode_adrp(used[0], cave_va) + (((used[1] >> 10) & 0xFFF) << 3) + SLOT_SIZE)
+                cave_va += CAVE_STRIDE
 
             planned = []
             applied = []
