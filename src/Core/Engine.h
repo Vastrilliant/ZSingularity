@@ -19,10 +19,20 @@ typedef NS_ENUM(int32_t, ZSGlobalSceneState) {
     ZSGlobalSceneStateStoryMirrorDungeon = 7,
     ZSGlobalSceneStateProjectGS = 8,
     ZSGlobalSceneStateRpg = 9,
+    ZSGlobalSceneStateLimtochess = 10,
 };
 
 BOOL ZSGlobalScene_Current(int32_t * _Nonnull outState);
 NSString * _Nonnull ZSGlobalSceneState_Name(int32_t state);
+
+typedef NS_ENUM(int32_t, ZSBattleSource) {
+    ZSBattleSourceNone = 0,
+    ZSBattleSourceSceneState = 1,
+    ZSBattleSourceAdditive = 2,
+};
+
+BOOL ZSBattle_Evaluate(ZSBattleSource * _Nonnull outSource);
+BOOL ZSBattle_AdditiveControllerLive(void);
 
 BOOL zs_set_unity_app_paused(BOOL paused);
 

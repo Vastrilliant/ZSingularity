@@ -1058,12 +1058,81 @@ BOOL zs_set_unity_app_paused(BOOL paused) {
     return YES;
 }
 
-static const int32_t kSceneStateBattle = 1;
+static const int32_t kSceneStateBattle = ZSGlobalSceneStateBattle;
 
-static BOOL zs_try_read_is_in_battle(BOOL *outIsBattle) {
+static void *gZSAdditiveControllerClass;
+static void *gZSAdditiveReadyField;
+static void *gZSAdditiveInBattleField;
+static void *gZSAdditiveInstanceField;
+static const void *gZSAdditiveGetInstanceMethod;
+
+static BOOL zs_additive_resolve(void) {
+    if (gZSAdditiveReadyField && gZSAdditiveInBattleField && (gZSAdditiveInstanceField || gZSAdditiveGetInstanceMethod)) return YES;
+    if (!gZSAdditiveControllerClass) {
+        gZSAdditiveControllerClass = [IL2CppBridge classNamed:"BattleSceneAdditiveController"
+                                                   inNamespace:"LimbusCompany.BattleLibrary.BattleSceneAdditiveLibs"
+                                              assemblyContains:"Assembly-CSharp"];
+        if (!gZSAdditiveControllerClass) return NO;
+    }
+    if (!gZSAdditiveReadyField) {
+        gZSAdditiveReadyField = [IL2CppBridge fieldNamed:"<Ready>k__BackingField" onClass:gZSAdditiveControllerClass];
+    }
+    if (!gZSAdditiveInBattleField) {
+        gZSAdditiveInBattleField = [IL2CppBridge fieldNamed:"<IsInBattle>k__BackingField" onClass:gZSAdditiveControllerClass];
+    }
+    if (!gZSAdditiveInstanceField) {
+        gZSAdditiveInstanceField = [IL2CppBridge fieldNamed:"_instance" onClass:gZSAdditiveControllerClass];
+    }
+    if (!gZSAdditiveInstanceField && !gZSAdditiveGetInstanceMethod) {
+        gZSAdditiveGetInstanceMethod = [IL2CppBridge methodOnClass:gZSAdditiveControllerClass name:"get_Instance" argCount:0];
+    }
+    return gZSAdditiveReadyField && gZSAdditiveInBattleField && (gZSAdditiveInstanceField || gZSAdditiveGetInstanceMethod);
+}
+
+BOOL ZSBattle_AdditiveControllerLive(void) {
+    if (!zs_additive_resolve()) return NO;
+    uint8_t ready = 0;
+    if (![IL2CppBridge copyStaticFieldValue:gZSAdditiveReadyField toBuffer:&ready]) return NO;
+    return ready != 0;
+}
+
+static void *zs_additive_instance(void) {
+    void *instance = NULL;
+    if (gZSAdditiveInstanceField && [IL2CppBridge copyStaticFieldValue:gZSAdditiveInstanceField toBuffer:&instance] && instance) {
+        return instance;
+    }
+    if (!gZSAdditiveGetInstanceMethod) return NULL;
+    void *exc = NULL;
+    instance = [IL2CppBridge invokeMethod:gZSAdditiveGetInstanceMethod onInstance:NULL args:NULL outException:&exc];
+    return exc ? NULL : instance;
+}
+
+static BOOL zs_additive_battle_running(void) {
+    if (!ZSBattle_AdditiveControllerLive()) return NO;
+    void *instance = zs_additive_instance();
+    if (!instance) return NO;
+    uint8_t inBattle = 0;
+    if (![IL2CppBridge copyInstanceFieldValue:gZSAdditiveInBattleField onInstance:instance toBuffer:&inBattle]) return NO;
+    return inBattle != 0;
+}
+
+BOOL ZSBattle_Evaluate(ZSBattleSource *outSource) {
     int32_t sceneState = 0;
     if (!ZSGlobalScene_Current(&sceneState)) return NO;
-    *outIsBattle = (sceneState == kSceneStateBattle);
+    if (sceneState == kSceneStateBattle) {
+        *outSource = ZSBattleSourceSceneState;
+    } else if (zs_additive_battle_running()) {
+        *outSource = ZSBattleSourceAdditive;
+    } else {
+        *outSource = ZSBattleSourceNone;
+    }
+    return YES;
+}
+
+static BOOL zs_try_read_is_in_battle(BOOL *outIsBattle) {
+    ZSBattleSource source = ZSBattleSourceNone;
+    if (!ZSBattle_Evaluate(&source)) return NO;
+    *outIsBattle = (source != ZSBattleSourceNone);
     return YES;
 }
 
@@ -1084,6 +1153,9 @@ static void zs_schedule_particle_apply(void) {
 @property (nonatomic, assign) BOOL reducedPanelFPS;
 @property (nonatomic, strong) NSTimer *battleStatePollTimer;
 @property (nonatomic, strong) NSTimer *fpsPollTimer;
+@property (nonatomic, strong) NSTimer *additiveBattleWatchTimer;
+- (void)refreshAdditiveBattleWatch;
+- (void)additiveBattleWatchTick;
 - (NSInteger)desiredFPS;
 - (void)enforceDesiredFPS;
 - (void)retirePollTimers;
@@ -1128,7 +1200,36 @@ static void zs_schedule_particle_apply(void) {
         [[NSRunLoop mainRunLoop] addTimer:self.fpsPollTimer forMode:NSRunLoopCommonModes];
     }
 
+    [self refreshAdditiveBattleWatch];
+
     return zs_set_application_target_fps((int32_t)self.targetFPS);
+}
+
+- (void)refreshAdditiveBattleWatch {
+    BOOL live = ZSBattle_AdditiveControllerLive();
+    if (live && !self.additiveBattleWatchTimer) {
+        self.additiveBattleWatchTimer = [NSTimer timerWithTimeInterval:0.5
+                                                                target:self
+                                                              selector:@selector(additiveBattleWatchTick)
+                                                              userInfo:nil
+                                                               repeats:YES];
+        [[NSRunLoop mainRunLoop] addTimer:self.additiveBattleWatchTimer forMode:NSRunLoopCommonModes];
+        ZLog(@"[ZSScripts] additive battle controller is live - battle watcher started");
+    } else if (!live && self.additiveBattleWatchTimer) {
+        [self.additiveBattleWatchTimer invalidate];
+        self.additiveBattleWatchTimer = nil;
+        ZLog(@"[ZSScripts] additive battle controller is gone - battle watcher stopped");
+    }
+}
+
+- (void)additiveBattleWatchTick {
+    [self refreshAdditiveBattleWatch];
+    ZSBattleSource source = ZSBattleSourceNone;
+    if (!ZSBattle_Evaluate(&source)) return;
+    BOOL isBattle = (source != ZSBattleSourceNone);
+    if (isBattle == self.isInBattle) return;
+    ZLog(@"[ZSScripts] battle state changed to %d (source %d)", isBattle ? 1 : 0, (int)source);
+    [self handleSceneChanged];
 }
 
 - (void)fpsPollTick {
@@ -1141,9 +1242,9 @@ static void zs_schedule_particle_apply(void) {
 
 - (NSInteger)desiredFPS {
     if (self.panelOpen) return [self panelFPS];
-    int32_t sceneState = 0;
-    if (ZSGlobalScene_Current(&sceneState)) {
-        return sceneState == kSceneStateBattle ? self.combatFPS : self.menuFPS;
+    ZSBattleSource source = ZSBattleSourceNone;
+    if (ZSBattle_Evaluate(&source)) {
+        return source != ZSBattleSourceNone ? self.combatFPS : self.menuFPS;
     }
     return self.isInBattle ? self.combatFPS : self.menuFPS;
 }
@@ -1181,6 +1282,7 @@ static void zs_schedule_particle_apply(void) {
     static uint64_t settleGeneration;
 
     [self retirePollTimers];
+    [self refreshAdditiveBattleWatch];
     [self battleStatePoll];
 
     NSInteger expected = [self desiredFPS];
@@ -4514,6 +4616,7 @@ NSString *ZSGlobalSceneState_Name(int32_t state) {
         case ZSGlobalSceneStateStoryMirrorDungeon: return @"StoryMirrorDungeon";
         case ZSGlobalSceneStateProjectGS: return @"ProjectGS";
         case ZSGlobalSceneStateRpg: return @"Rpg";
+        case ZSGlobalSceneStateLimtochess: return @"Limtochess";
         default: return @"Unknown";
     }
 }
