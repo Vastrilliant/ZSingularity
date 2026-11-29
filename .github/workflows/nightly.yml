@@ -199,6 +199,7 @@ jobs:
             src/Core/Engine.m \
             src/Core/Hook.m \
             src/Core/Rebind.m \
+            src/Core/BinaryPatcher.m \
             src/Core/RamBypass/RamDonor.m \
             src/Core/RamBypass/DonatedHeap.m \
             src/Diagnostics/Diagnostics.m \

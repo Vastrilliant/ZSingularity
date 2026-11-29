@@ -1,4 +1,5 @@
 #import "UIInternal.h"
+#import "BinaryPatcher.h"
 
 @implementation UserInterface (Diagnostics)
 
@@ -480,6 +481,7 @@ static NSArray<NSDictionary<NSString *, NSString *> *> *zs_syslog_commands(void)
         @{@"name": @"/sigkill", @"desc": @"SIGKILL the process"},
         @{@"name": @"/symlink", @"desc": @"Expose Library in Files"},
         @{@"name": @"/patchlc", @"desc": @"Patch an IPA for LiveContainer"},
+        @{@"name": @"/patchbinary", @"desc": @"Patch the app's UnityFramework (LiveContainer)"},
         @{@"name": @"/createlogos", @"desc": @"Pack a logo folder or zip into a .zs"},
         @{@"name": @"/keepalive", @"desc": @"Toggle Keep Alive"},
         @{@"name": @"/memlog", @"desc": @"Start the RamBypass allocation profiler"},
@@ -730,6 +732,8 @@ static BOOL zs_syslog_command_takes_arguments(NSString *name) {
         [self librarySymlinkTapped];
     } else if ([name isEqualToString:@"/patchlc"]) {
         [self patchLCTapped];
+    } else if ([name isEqualToString:@"/patchbinary"]) {
+        [self zs_patchBinaryCommand];
     } else if ([name isEqualToString:@"/createlogos"]) {
         [self zs_createLogosTapped];
     } else if ([name isEqualToString:@"/keepalive"]) {
@@ -749,6 +753,16 @@ static BOOL zs_syslog_command_takes_arguments(NSString *name) {
             [weakSelf zs_showSyslogToastWithText:summary];
         }];
     }
+}
+
+- (void)zs_patchBinaryCommand {
+    [self zs_showSyslogToastWithText:@"Patching UnityFramework..."];
+    __weak typeof(self) weakSelf = self;
+    [ZSBinaryPatcher patchBundledUnityFrameworkWithCompletion:^(BOOL applied, NSString *summary, NSError *error) {
+        UINotificationFeedbackGenerator *haptic = [UINotificationFeedbackGenerator new];
+        [haptic notificationOccurred:error ? UINotificationFeedbackTypeError : UINotificationFeedbackTypeSuccess];
+        [weakSelf zs_showSyslogToastWithText:summary];
+    }];
 }
 
 - (NSArray<NSString *> *)zs_syslogFullScreenFilteredLines {
