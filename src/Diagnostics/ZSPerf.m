@@ -1,6 +1,7 @@
 #import "ZSPerf.h"
 #import "UIInternal.h"
 #import "Hook.h"
+#import "Engine.h"
 #import "IL2CppIntrospection.h"
 #import <QuartzCore/CAMetalLayer.h>
 #import <mach/mach.h>
@@ -89,6 +90,7 @@ static int64_t (*p_gc_heap)(void);
 
 static NSMutableArray<NSString *> *g_hitches;
 static BOOL g_censusEnabled;
+static NSString *g_modsAtStart;
 static atomic_bool g_censusRan;
 static NSMutableString *g_census;
 static NSMutableDictionary<NSNumber *, NSSet *> *g_censusPrevious;
@@ -398,6 +400,39 @@ static NSString *zs_census_path(void *component, void *componentClass, void *tra
     return [parts componentsJoinedByString:@"/"];
 }
 
+static NSString *zs_census_visibility(void *canvas, void *renderers, void *componentClass, void *transformClass,
+                                      void *groupClass, void *rendererClass, const void *componentOfType) {
+    float alpha = 1;
+    void *transform = zs_census_call(componentClass, "get_transform", canvas, NULL, 0);
+    float scale = 1;
+    void *lossy = transform ? zs_census_call(transformClass, "get_lossyScale", transform, NULL, 0) : NULL;
+    if (lossy) scale = fabsf(*(float *)((uint8_t *)lossy + 0x10));
+    for (int depth = 0; groupClass && componentOfType && transform && depth < 24; depth++) {
+        void *args[] = { [IL2CppBridge reflectionTypeForClass:groupClass] };
+        void *group = zs_census_invoke(componentOfType, transform, args);
+        if (group) {
+            void *value = zs_census_call(groupClass, "get_alpha", group, NULL, 0);
+            if (value) alpha *= *(float *)((uint8_t *)value + 0x10);
+            void *ignore = zs_census_call(groupClass, "get_ignoreParentGroups", group, NULL, 0);
+            if (ignore && *((uint8_t *)ignore + 0x10)) break;
+        }
+        transform = zs_census_call(transformClass, "get_parent", transform, NULL, 0);
+    }
+
+    NSUInteger drawn = 0;
+    for (NSUInteger i = 0; i < zs_census_length(renderers); i++) {
+        void *renderer = zs_census_items(renderers)[i];
+        void *cull = zs_census_call(rendererClass, "get_cull", renderer, NULL, 0);
+        if (cull && *((uint8_t *)cull + 0x10)) continue;
+        void *inherited = zs_census_call(rendererClass, "GetInheritedAlpha", renderer, NULL, 0);
+        if (inherited && *(float *)((uint8_t *)inherited + 0x10) <= 0.001f) continue;
+        void *own = zs_census_call(rendererClass, "GetAlpha", renderer, NULL, 0);
+        if (own && *(float *)((uint8_t *)own + 0x10) <= 0.001f) continue;
+        drawn++;
+    }
+    return [NSString stringWithFormat:@"alpha=%.2f scale=%.3f drawn=%lu", alpha, scale, (unsigned long)drawn];
+}
+
 static void zs_perf_census(void) {
     if (!zs_unity_is_ready()) return;
     void *canvas = [IL2CppBridge classNamed:"Canvas" inNamespace:"UnityEngine" assemblyContains:"UIModule"];
@@ -412,6 +447,8 @@ static void zs_perf_census(void) {
     void *type = [IL2CppBridge classNamed:"Type" inNamespace:"System" assemblyContains:"mscorlib"];
     const void *childrenOfType = [IL2CppBridge methodOnClass:component name:"GetComponentsInChildren" argCount:2 param0ClassIs:type];
     if (!type || !childrenOfType) return;
+    void *group = [IL2CppBridge classNamed:"CanvasGroup" inNamespace:"UnityEngine" assemblyContains:"UIModule"];
+    const void *componentOfType = [IL2CppBridge methodOnClass:component name:"GetComponent" argCount:1 param0ClassIs:type];
 
     CFTimeInterval begin = CACurrentMediaTime();
     void *canvasType = [IL2CppBridge reflectionTypeForClass:canvas];
@@ -457,8 +494,9 @@ static void zs_perf_census(void) {
         }
         current[key] = members;
 
-        NSString *row = [NSString stringWithFormat:@"objects=%lu renderers=%lu texts=%lu +%lu -%lu%@ %@",
-                         (unsigned long)members.count, (unsigned long)zs_census_length(renderers),
+        NSString *visibility = zs_census_visibility(item, renderers, component, transform, group, renderer, componentOfType);
+        NSString *row = [NSString stringWithFormat:@"%@ objects=%lu renderers=%lu texts=%lu +%lu -%lu%@ %@",
+                         visibility, (unsigned long)members.count, (unsigned long)zs_census_length(renderers),
                          (unsigned long)zs_census_length(texts), (unsigned long)added, (unsigned long)removed,
                          previous ? @"" : @" new", zs_census_path(item, component, transform, object)];
         [rows addObject:@[@(members.count), row]];
@@ -846,6 +884,7 @@ static NSString *zs_perf_report(double seconds) {
     [out appendString:@"\n[main stacks] leaf < caller\n"];
     zs_perf_append_top(out, g_stacks, 15, [g_threadSamples countForObject:@"main"]);
 
+    [out appendFormat:@"\n[mods at start] %@\n[mods at end] %@\n", g_modsAtStart, zs_performance_mods_summary(NO)];
     [out appendString:@"\n[hitches >100ms]\n"];
     for (NSString *hitch in g_hitches) [out appendString:hitch];
     if (g_censusEnabled) {
@@ -982,6 +1021,7 @@ NSString *zs_perf_command(NSString *arguments) {
     }
     if (g_busy) return @"Capture already running: /perf stop";
     g_censusEnabled = [arguments.lowercaseString containsString:@"canvas"];
+    g_modsAtStart = zs_performance_mods_summary(YES);
     double seconds = arguments.doubleValue > 0 ? arguments.doubleValue : 60;
     g_duration = MIN(600, MAX(5, seconds));
     g_busy = YES;

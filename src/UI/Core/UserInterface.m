@@ -2243,13 +2243,7 @@ static const CGFloat kZSSyslogConsoleHeight = 180;
         [weakModsSelf zs_scheduleSave];
     }] forControlEvents:UIControlEventValueChanged];
 
-    ZSRow *tmpThrottleRow = zs_make_switch_row(@"Throttle text updates", zs_tmp_throttle_enabled());
-    zs_add_unavailable_subtext(tmpThrottleRow, @"Checks UI text scale every 4th frame to save CPU. Text may look soft briefly while zooming.");
-    [tmpThrottleRow.toggle addAction:[UIAction actionWithHandler:^(__kindof UIAction *action) {
-        zs_set_tmp_throttle_enabled(((UISwitch *)action.sender).isOn);
-    }] forControlEvents:UIControlEventValueChanged];
-
-    UIView *modsActionsCard = zs_make_grouped_action_card(@[loadReloadModsRow, transcoderCodecRow, rgba32PassthroughRow, parallelProcessingRow, tmpThrottleRow]);
+    UIView *modsActionsCard = zs_make_grouped_action_card(@[loadReloadModsRow, transcoderCodecRow, rgba32PassthroughRow, parallelProcessingRow]);
     modsActionsCard.layer.borderWidth = 1;
     modsActionsCard.layer.borderColor = [zs_accent_green_color() colorWithAlphaComponent:0.2].CGColor;
     [self.stack addArrangedSubview:modsActionsCard];
@@ -2263,6 +2257,22 @@ static const CGFloat kZSSyslogConsoleHeight = 180;
     self.modsLibraryStack.translatesAutoresizingMaskIntoConstraints = NO;
     [self.stack addArrangedSubview:self.modsLibraryStack];
     [self zs_rebuildModsLibrary];
+
+    ZSRow *tmpThrottleRow = zs_make_switch_row(@"Throttle text updates", zs_tmp_throttle_enabled());
+    zs_add_unavailable_subtext(tmpThrottleRow, @"Checks UI text scale every 4th frame to save CPU. Text may look soft briefly while zooming.");
+    [tmpThrottleRow.toggle addAction:[UIAction actionWithHandler:^(__kindof UIAction *action) {
+        zs_set_tmp_throttle_enabled(((UISwitch *)action.sender).isOn);
+    }] forControlEvents:UIControlEventValueChanged];
+
+    ZSRow *disableDOFRow = zs_make_switch_row(@"Disable depth of field", zs_depth_of_field_disabled());
+    zs_add_unavailable_subtext(disableDOFRow, @"Removes background blur to save GPU time.");
+    [disableDOFRow.toggle addAction:[UIAction actionWithHandler:^(__kindof UIAction *action) {
+        zs_set_depth_of_field_disabled(((UISwitch *)action.sender).isOn);
+    }] forControlEvents:UIControlEventValueChanged];
+
+    UIView *performanceModsCard = zs_make_grouped_action_card(@[tmpThrottleRow, disableDOFRow]);
+    [self.stack setCustomSpacing:16 afterView:self.modsLibraryStack];
+    [self.stack addArrangedSubview:performanceModsCard];
     }];
 
     [self.pendingSectionBuilders addObject:^{

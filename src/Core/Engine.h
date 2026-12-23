@@ -145,6 +145,9 @@ void zs_write_settings_section(NSString *sectionKey, NSDictionary *sectionValue)
 
 BOOL zs_tmp_throttle_enabled(void);
 void zs_set_tmp_throttle_enabled(BOOL enabled);
+BOOL zs_depth_of_field_disabled(void);
+void zs_set_depth_of_field_disabled(BOOL disabled);
+NSString *zs_performance_mods_summary(BOOL resetCounters);
 
 NSDictionary *zs_current_settings_dictionary(void);
 void zs_persist_current_settings(void);

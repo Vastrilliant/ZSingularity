@@ -6289,16 +6289,23 @@ static ZSTMPInternalUpdateFn g_tmpOriginal;
 static int32_t (*g_tmpFrameCount)(void);
 static int32_t g_tmpLegacyAnimationOffset;
 static BOOL g_tmpThrottle;
+static NSUInteger g_tmpClasses;
+static uint64_t g_tmpRan;
+static uint64_t g_tmpSkipped;
 
 static void zs_tmp_internal_update(void *self, const void *method) {
     if (g_tmpThrottle && !*((const uint8_t *)self + g_tmpLegacyAnimationOffset)) {
         uint32_t phase = (uint32_t)g_tmpFrameCount() + (uint32_t)((uintptr_t)self >> 6);
-        if (phase & 3) return;
+        if (phase & 3) {
+            g_tmpSkipped++;
+            return;
+        }
     }
+    g_tmpRan++;
     g_tmpOriginal(self, method);
 }
 
-static NSUInteger zs_tmp_swap_vtable(void *klass, void *original, const void *method) {
+static NSUInteger zs_swap_vtable(void *klass, void *original, const void *method, void *replacement) {
     NSUInteger found = 0;
     uintptr_t words[33];
     for (uintptr_t base = 0; base < 0x1000; base += 32 * sizeof(uintptr_t)) {
@@ -6307,9 +6314,9 @@ static NSUInteger zs_tmp_swap_vtable(void *klass, void *original, const void *me
         for (size_t i = 0; i < 32; i++) {
             if (words[i + 1] != (uintptr_t)method) continue;
             void **slot = (void **)((uint8_t *)klass + base + i * sizeof(uintptr_t));
-            if (words[i] == (uintptr_t)zs_tmp_internal_update) found++;
+            if (words[i] == (uintptr_t)replacement) found++;
             else if (words[i] == (uintptr_t)original) {
-                __atomic_store_n(slot, (void *)zs_tmp_internal_update, __ATOMIC_RELEASE);
+                __atomic_store_n(slot, replacement, __ATOMIC_RELEASE);
                 found++;
             }
         }
@@ -6348,8 +6355,9 @@ static void zs_tmp_throttle_install(void) {
     NSUInteger classes = 0;
     for (size_t i = 0; i < sizeof(kClasses) / sizeof(kClasses[0]); i++) {
         void *klass = mt_class(kClasses[i][0], kClasses[i][1], "");
-        if (klass && zs_tmp_swap_vtable(klass, (void *)g_tmpOriginal, method)) classes++;
+        if (klass && zs_swap_vtable(klass, (void *)g_tmpOriginal, method, (void *)zs_tmp_internal_update)) classes++;
     }
+    g_tmpClasses = classes;
     static NSUInteger logged;
     if (classes != logged) {
         logged = classes;
@@ -6369,17 +6377,97 @@ void zs_set_tmp_throttle_enabled(BOOL enabled) {
     zs_tmp_throttle_install();
 }
 
+#pragma mark - Depth of field removal
+
+static NSString *const kZSDisableDOFKey = @"disableDepthOfField";
+
+typedef void (*ZSVolumeOverrideFn)(void *self, void *state, float factor, const void *method);
+
+static ZSVolumeOverrideFn g_dofOriginal;
+static int32_t g_dofModeOffset;
+static int32_t g_dofValueOffset;
+static BOOL g_dofDisabled;
+static BOOL g_dofHooked;
+static uint64_t g_dofBlocked;
+
+static void zs_dof_override(void *self, void *state, float factor, const void *method) {
+    if (g_dofDisabled && state) {
+        void *mode = *(void **)((uint8_t *)state + g_dofModeOffset);
+        if (mode && g_dofValueOffset <= 0) {
+            g_dofValueOffset = [IL2CppBridge fieldOffsetOnClass:*(void **)mode name:"m_Value"];
+        }
+        if (mode && g_dofValueOffset > 0) {
+            *(int32_t *)((uint8_t *)mode + g_dofValueOffset) = 0;
+            g_dofBlocked++;
+            return;
+        }
+    }
+    g_dofOriginal(self, state, factor, method);
+}
+
+static void zs_dof_install(void) {
+    if (!g_dofDisabled) return;
+
+    void *klass = mt_class("UnityEngine.Rendering.Universal", "DepthOfField", "Unity.RenderPipelines.Universal");
+    const void *method = mt_method(klass, "Override", 2);
+    if (!klass || !method) return;
+
+    if (!g_dofOriginal) {
+        int32_t offset = [IL2CppBridge fieldOffsetOnClass:klass name:"mode"];
+        if (offset <= 0) {
+            ZLog(@"[ZSDOF] mode field unavailable");
+            return;
+        }
+        g_dofModeOffset = offset;
+        g_dofOriginal = (ZSVolumeOverrideFn)*(void *const *)method;
+    }
+
+    BOOL hooked = zs_swap_vtable(klass, (void *)g_dofOriginal, method, (void *)zs_dof_override) > 0;
+    if (hooked && !g_dofHooked) ZLog(@"[ZSDOF] depth of field override hooked");
+    g_dofHooked = hooked;
+}
+
+BOOL zs_depth_of_field_disabled(void) {
+    return [zs_settings_section(kZSPerformanceSettingsSection)[kZSDisableDOFKey] boolValue];
+}
+
+void zs_set_depth_of_field_disabled(BOOL disabled) {
+    NSMutableDictionary *section = [zs_settings_section(kZSPerformanceSettingsSection) mutableCopy] ?: [NSMutableDictionary new];
+    section[kZSDisableDOFKey] = @(disabled);
+    zs_write_settings_section(kZSPerformanceSettingsSection, section);
+    g_dofDisabled = disabled;
+    zs_dof_install();
+}
+
+NSString *zs_performance_mods_summary(BOOL resetCounters) {
+    NSString *summary = [NSString stringWithFormat:@"textThrottle=%@ classes=%lu ran=%llu skipped=%llu disableDOF=%@ hooked=%d blocked=%llu",
+                         g_tmpThrottle ? @"on" : @"off", (unsigned long)g_tmpClasses, g_tmpRan, g_tmpSkipped,
+                         g_dofDisabled ? @"on" : @"off", (int)g_dofHooked, g_dofBlocked];
+    if (resetCounters) {
+        g_tmpRan = 0;
+        g_tmpSkipped = 0;
+        g_dofBlocked = 0;
+    }
+    return summary;
+}
+
+static void zs_performance_mods_install(void) {
+    zs_tmp_throttle_install();
+    zs_dof_install();
+}
+
 __attribute__((constructor))
-static void zs_tmp_throttle_constructor(void) {
+static void zs_performance_mods_constructor(void) {
     zs_on_unity_ready(^{
         g_tmpThrottle = zs_tmp_throttle_enabled();
-        zs_tmp_throttle_install();
+        g_dofDisabled = zs_depth_of_field_disabled();
+        zs_performance_mods_install();
         zs_on_scene_changed(^(int32_t state, int32_t previous) {
             (void)state;
             (void)previous;
-            zs_tmp_throttle_install();
+            zs_performance_mods_install();
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                zs_tmp_throttle_install();
+                zs_performance_mods_install();
             });
         });
     });
