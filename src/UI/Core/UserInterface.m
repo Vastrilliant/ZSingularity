@@ -2270,23 +2270,13 @@ static const CGFloat kZSSyslogConsoleHeight = 180;
         zs_set_depth_of_field_disabled(((UISwitch *)action.sender).isOn);
     }] forControlEvents:UIControlEventValueChanged];
 
-    ZSRow *skipDepthRow = zs_make_switch_row(@"Skip unused depth pass", zs_skip_unused_depth_enabled());
-    zs_add_unavailable_subtext(skipDepthRow, @"Stops preparing the depth buffer when depth of field is off. Turn off if effects look wrong.");
-    [skipDepthRow.toggle addAction:[UIAction actionWithHandler:^(__kindof UIAction *action) {
-        zs_set_skip_unused_depth_enabled(((UISwitch *)action.sender).isOn);
+    ZSRow *extraEffectsRow = zs_make_switch_row(@"Disable extra effects", zs_extra_effects_disabled());
+    zs_add_unavailable_subtext(extraEffectsRow, @"Turns off additional screen effects to save GPU time. Turn off if visuals look wrong.");
+    [extraEffectsRow.toggle addAction:[UIAction actionWithHandler:^(__kindof UIAction *action) {
+        zs_set_extra_effects_disabled(((UISwitch *)action.sender).isOn);
     }] forControlEvents:UIControlEventValueChanged];
 
-    NSMutableArray *performanceRows = [NSMutableArray arrayWithObjects:tmpThrottleRow, disableDOFRow, skipDepthRow, nil];
-    for (NSString *key in zs_renderer_feature_keys()) {
-        ZSRow *featureRow = zs_make_switch_row([@"Disable " stringByAppendingString:[key componentsSeparatedByString:@" | "].firstObject], zs_renderer_feature_disabled(key));
-        zs_add_unavailable_subtext(featureRow, key);
-        [featureRow.toggle addAction:[UIAction actionWithHandler:^(__kindof UIAction *action) {
-            zs_set_renderer_feature_disabled(key, ((UISwitch *)action.sender).isOn);
-        }] forControlEvents:UIControlEventValueChanged];
-        [performanceRows addObject:featureRow];
-    }
-
-    UIView *performanceModsCard = zs_make_grouped_action_card(performanceRows);
+    UIView *performanceModsCard = zs_make_grouped_action_card(@[tmpThrottleRow, disableDOFRow, extraEffectsRow]);
     [self.stack setCustomSpacing:16 afterView:self.modsLibraryStack];
     [self.stack addArrangedSubview:performanceModsCard];
     }];
