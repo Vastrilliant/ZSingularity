@@ -247,6 +247,7 @@ jobs:
             src/Core/RamBypass/RamDonor.m \
             src/Core/RamBypass/DonatedHeap.m \
             src/Diagnostics/Diagnostics.m \
+            src/Diagnostics/ZSPerf.m \
             src/Mods/Mods.m \
             src/Mods/Transcoder/Transcoder.m \
             src/Mods/Transcoder/TexComp.m \

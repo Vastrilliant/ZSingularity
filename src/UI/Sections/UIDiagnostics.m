@@ -1,5 +1,6 @@
 #import "UIInternal.h"
 #import "BinaryPatcher.h"
+#import "ZSPerf.h"
 
 @implementation UserInterface (Diagnostics)
 
@@ -486,6 +487,7 @@ static NSArray<NSDictionary<NSString *, NSString *> *> *zs_syslog_commands(void)
         @{@"name": @"/keepalive", @"desc": @"Toggle Keep Alive"},
         @{@"name": @"/memlog", @"desc": @"Start the RamBypass allocation profiler"},
         @{@"name": @"/reload", @"desc": @"Reload a bundle's textures: /reload CAB-XXXXX"},
+        @{@"name": @"/perf", @"desc": @"Record performance: /perf [seconds|stop]"},
     ];
 }
 
@@ -742,6 +744,8 @@ static BOOL zs_syslog_command_takes_arguments(NSString *name) {
     } else if ([name isEqualToString:@"/memlog"]) {
         zs_ram_bypass_memlog();
         [self zs_showSyslogToastWithText:@"Memlog running"];
+    } else if ([name isEqualToString:@"/perf"]) {
+        [self zs_showSyslogToastWithText:zs_perf_command(arguments)];
     } else if ([name isEqualToString:@"/reload"]) {
         if (arguments.length == 0) {
             [self zs_showSyslogToastWithText:@"Usage: /reload CAB-XXXXX"];
