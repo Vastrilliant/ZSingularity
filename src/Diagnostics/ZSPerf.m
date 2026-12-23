@@ -14,7 +14,7 @@
 
 #define ZSPERF_MAX_FRAMES 72000
 #define ZSPERF_MAX_DEPTH 32
-#define ZSPERF_MAX_IMAGES 1024
+#define ZSPERF_MAX_IMAGES 128
 
 typedef struct {
     uintptr_t start;
@@ -22,7 +22,6 @@ typedef struct {
     const struct mach_header_64 *header;
     intptr_t slide;
     const char *name;
-    BOOL app;
     uintptr_t *functions;
     size_t functionCount;
 } ZSPerfImage;
@@ -42,6 +41,12 @@ static size_t g_frameCount;
 static CFTimeInterval g_startTime;
 static CFTimeInterval g_lastPresent;
 static double g_gpuSeconds;
+static double g_gpuEnd;
+static float g_lastFrameMs;
+static atomic_uint g_frameSerial;
+static NSCountedSet *g_slowSelf;
+static NSCountedSet *g_slowInclusive;
+static NSUInteger g_slowSamples;
 static uint64_t g_commandBuffers;
 static uint64_t g_renderPasses;
 static uint64_t g_computePasses;
@@ -108,7 +113,9 @@ static void zs_perf_note_present(id drawable) {
     if (g_lastPresent > 0 && g_frameCount < ZSPERF_MAX_FRAMES) {
         g_frameMs[g_frameCount] = (float)((now - g_lastPresent) * 1000.0);
         g_frameAt[g_frameCount] = (float)(now - g_startTime);
+        g_lastFrameMs = g_frameMs[g_frameCount];
         g_frameCount++;
+        atomic_fetch_add(&g_frameSerial, 1);
     }
     g_lastPresent = now;
     os_unfair_lock_unlock(&g_lock);
@@ -132,10 +139,12 @@ static void zs_perf_present_after(id self, SEL _cmd, id drawable, CFTimeInterval
 static void zs_perf_commit(id self, SEL _cmd) {
     if (atomic_load(&g_active)) {
         [(id<MTLCommandBuffer>)self addCompletedHandler:^(id<MTLCommandBuffer> buffer) {
-            double seconds = buffer.GPUEndTime - buffer.GPUStartTime;
-            if (!atomic_load(&g_active) || seconds <= 0) return;
+            double start = buffer.GPUStartTime;
+            double end = buffer.GPUEndTime;
+            if (!atomic_load(&g_active) || end <= start) return;
             os_unfair_lock_lock(&g_lock);
-            g_gpuSeconds += seconds;
+            g_gpuSeconds += MAX(0, end - MAX(start, g_gpuEnd));
+            g_gpuEnd = MAX(g_gpuEnd, end);
             g_commandBuffers++;
             os_unfair_lock_unlock(&g_lock);
         }];
@@ -272,64 +281,60 @@ static void zs_perf_load_functions(ZSPerfImage *image) {
     qsort(image->functions, image->functionCount, sizeof(uintptr_t), zs_perf_compare_address);
 }
 
-static void zs_perf_load_images(void) {
-    if (g_imageCount) return;
-    uint32_t count = _dyld_image_count();
-    for (uint32_t i = 0; i < count && g_imageCount < ZSPERF_MAX_IMAGES; i++) {
-        const struct mach_header_64 *header = (const struct mach_header_64 *)_dyld_get_image_header(i);
-        const char *path = _dyld_get_image_name(i);
-        if (!header || !path || header->magic != MH_MAGIC_64) continue;
-        ZSPerfImage image = {0};
-        image.header = header;
-        image.slide = _dyld_get_image_vmaddr_slide(i);
-        const char *slash = strrchr(path, '/');
-        image.name = slash ? slash + 1 : path;
-        image.app = strncmp(path, "/System/", 8) != 0 && strncmp(path, "/usr/", 5) != 0;
-        const uint8_t *cursor = (const uint8_t *)(header + 1);
-        for (uint32_t c = 0; c < header->ncmds; c++) {
-            const struct load_command *command = (const struct load_command *)cursor;
-            if (command->cmd == LC_SEGMENT_64) {
-                const struct segment_command_64 *segment = (const struct segment_command_64 *)command;
-                if (strcmp(segment->segname, SEG_TEXT) == 0) {
-                    image.start = (uintptr_t)header;
-                    image.end = (uintptr_t)header + segment->vmsize;
-                }
-            }
-            cursor += command->cmdsize;
-        }
-        if (!image.end) continue;
-        if (image.app) zs_perf_load_functions(&image);
-        g_images[g_imageCount++] = image;
+static ZSPerfImage *zs_perf_image(const struct mach_header_64 *header, const char *path) {
+    for (int i = 0; i < g_imageCount; i++) {
+        if (g_images[i].header == header) return &g_images[i];
     }
+    if (g_imageCount >= ZSPERF_MAX_IMAGES || header->magic != MH_MAGIC_64) return NULL;
+    ZSPerfImage image = {0};
+    image.header = header;
+    const char *slash = strrchr(path, '/');
+    image.name = slash ? slash + 1 : path;
+    const uint8_t *cursor = (const uint8_t *)(header + 1);
+    for (uint32_t c = 0; c < header->ncmds; c++) {
+        const struct load_command *command = (const struct load_command *)cursor;
+        if (command->cmd == LC_SEGMENT_64) {
+            const struct segment_command_64 *segment = (const struct segment_command_64 *)command;
+            if (strcmp(segment->segname, SEG_TEXT) == 0) {
+                image.slide = (intptr_t)header - (intptr_t)segment->vmaddr;
+                image.start = (uintptr_t)header;
+                image.end = (uintptr_t)header + segment->vmsize;
+            }
+        }
+        cursor += command->cmdsize;
+    }
+    if (!image.end) return NULL;
+    zs_perf_load_functions(&image);
+    g_images[g_imageCount] = image;
+    return &g_images[g_imageCount++];
 }
 
 static NSString *zs_perf_label(uintptr_t pc) {
     NSNumber *key = @(pc);
     NSString *label = g_labels[key];
     if (label) return label;
-    for (int i = 0; i < g_imageCount && !label; i++) {
-        ZSPerfImage *image = &g_images[i];
-        if (!image->app || pc < image->start || pc >= image->end) continue;
-        size_t low = 0, high = image->functionCount;
-        while (low < high) {
-            size_t mid = (low + high) / 2;
-            if (image->functions[mid] <= pc) low = mid + 1; else high = mid;
-        }
-        uintptr_t function = low ? image->functions[low - 1] : pc;
-        NSString *name = strcmp(image->name, "UnityFramework") == 0 ? @"UF" : @(image->name);
-        label = [NSString stringWithFormat:@"%@+0x%lx", name, (unsigned long)(function - image->start)];
-    }
-    if (!label) {
-        Dl_info info;
-        if (dladdr((const void *)pc, &info) && info.dli_fname) {
-            const char *slash = strrchr(info.dli_fname, '/');
-            const char *image = slash ? slash + 1 : info.dli_fname;
-            label = info.dli_sname
-                ? [NSString stringWithFormat:@"%s`%.80s", image, info.dli_sname]
-                : [NSString stringWithFormat:@"%s+0x%lx", image, (unsigned long)(pc - (uintptr_t)info.dli_fbase)];
+    Dl_info info;
+    if (dladdr((const void *)pc, &info) && info.dli_fname && info.dli_fbase) {
+        const char *slash = strrchr(info.dli_fname, '/');
+        const char *file = slash ? slash + 1 : info.dli_fname;
+        BOOL system = strncmp(info.dli_fname, "/System/", 8) == 0 || strncmp(info.dli_fname, "/usr/", 5) == 0;
+        ZSPerfImage *image = system ? NULL : zs_perf_image((const struct mach_header_64 *)info.dli_fbase, info.dli_fname);
+        if (image) {
+            size_t low = 0, high = image->functionCount;
+            while (low < high) {
+                size_t mid = (low + high) / 2;
+                if (image->functions[mid] <= pc) low = mid + 1; else high = mid;
+            }
+            uintptr_t function = low ? image->functions[low - 1] : pc;
+            NSString *name = strcmp(image->name, "UnityFramework") == 0 ? @"UF" : @(image->name);
+            label = [NSString stringWithFormat:@"%@+0x%lx", name, (unsigned long)(function - image->start)];
         } else {
-            label = @"?";
+            label = info.dli_sname
+                ? [NSString stringWithFormat:@"%s`%.80s", file, info.dli_sname]
+                : [NSString stringWithFormat:@"%s+0x%lx", file, (unsigned long)(pc - (uintptr_t)info.dli_fbase)];
         }
+    } else {
+        label = @"?";
     }
     g_labels[key] = label;
     return label;
@@ -359,6 +364,9 @@ static void *zs_perf_sampler(void *unused) {
     mach_msg_type_number_t threadCount = 0;
     NSMutableArray<NSString *> *names = [NSMutableArray array];
     CFTimeInterval refreshed = 0;
+    NSMutableArray<NSString *> *pendingSelf = [NSMutableArray array];
+    NSMutableArray<NSSet *> *pendingInclusive = [NSMutableArray array];
+    unsigned int serial = atomic_load(&g_frameSerial);
 
     while (atomic_load(&g_sampling)) {
         @autoreleasepool {
@@ -371,6 +379,23 @@ static void *zs_perf_sampler(void *unused) {
                     for (mach_msg_type_number_t i = 0; i < threadCount; i++) [names addObject:zs_perf_thread_name(threads[i], i == 0)];
                 }
                 refreshed = CACurrentMediaTime();
+            }
+
+            unsigned int current = atomic_load(&g_frameSerial);
+            if (current != serial) {
+                os_unfair_lock_lock(&g_lock);
+                float frameMs = g_lastFrameMs;
+                os_unfair_lock_unlock(&g_lock);
+                if (frameMs > 18) {
+                    for (NSString *label in pendingSelf) [g_slowSelf addObject:label];
+                    for (NSSet *set in pendingInclusive) {
+                        for (NSString *label in set) [g_slowInclusive addObject:label];
+                    }
+                    g_slowSamples += pendingSelf.count;
+                }
+                [pendingSelf removeAllObjects];
+                [pendingInclusive removeAllObjects];
+                serial = current;
             }
 
             for (mach_msg_type_number_t i = 0; i < threadCount; i++) {
@@ -418,6 +443,8 @@ static void *zs_perf_sampler(void *unused) {
                     if (d < 10) [chain addObject:label];
                 }
                 for (NSString *label in seen) [g_inclusive addObject:label];
+                [pendingSelf addObject:[NSString stringWithFormat:@"%@ %@", threadName, zs_perf_label(frames[0])]];
+                [pendingInclusive addObject:seen];
                 if (i == 0) [g_stacks addObject:[chain componentsJoinedByString:@" < "]];
             }
         }
@@ -486,7 +513,11 @@ static void zs_perf_tick(void) {
     size_t n = frames - g_tickFrames;
     float worst = 0;
     for (size_t i = g_tickFrames; i < frames; i++) worst = MAX(worst, g_frameMs[i]);
+    double mainBefore = g_threadCPUTotal[@"main"].doubleValue;
+    double gfxBefore = g_threadCPUTotal[@"UnityGfxDeviceWorker"].doubleValue;
     double cpu = zs_perf_cpu_delta(g_threadCPUTotal) / elapsed * 100.0;
+    double mainCPU = (g_threadCPUTotal[@"main"].doubleValue - mainBefore) / elapsed * 100.0;
+    double gfxCPU = (g_threadCPUTotal[@"UnityGfxDeviceWorker"].doubleValue - gfxBefore) / elapsed * 100.0;
     task_vm_info_data_t memory = zs_perf_memory();
     double footprint = memory.phys_footprint / 1048576.0;
     g_footprintPeak = MAX(g_footprintPeak, footprint);
@@ -506,8 +537,8 @@ static void zs_perf_tick(void) {
     int32_t scene = -1;
     NSString *sceneName = ZSGlobalScene_Current(&scene) ? ZSGlobalSceneState_Name(scene) : @"?";
 
-    [g_timeline appendFormat:@"%.0f %.1f %.1f %.0f %.1f %.1f %.0f %.0f %.0f/%.0f %s %@%@\n",
-     now - g_startTime, n / elapsed, worst, cpu,
+    [g_timeline appendFormat:@"%.0f %.1f %.1f %.0f/%.0f/%.0f %.1f %.1f %.0f %.0f %.0f/%.0f %s %@%@\n",
+     now - g_startTime, n / elapsed, worst, cpu, mainCPU, gfxCPU,
      n ? (gpu - g_tickGPU) * 1000.0 / n : 0, n ? (double)(passes - g_tickPasses) / n : 0,
      footprint, os_proc_available_memory() / 1048576.0, gcUsed, gcHeap, zs_perf_thermal(),
      sceneName, [FPS120Controller shared].isInBattle ? @"*" : @""];
@@ -539,7 +570,7 @@ static NSString *zs_perf_report(double seconds) {
     uname(&system);
     size_t n = g_frameCount;
 
-    [out appendFormat:@"ZSPerf v1\ndevice=%s ios=%@ app=%@ drawable=%lux%lu lowPower=%d duration=%.1fs\n",
+    [out appendFormat:@"ZSPerf v2\ndevice=%s ios=%@ app=%@ drawable=%lux%lu lowPower=%d duration=%.1fs\n",
      system.machine, NSProcessInfo.processInfo.operatingSystemVersionString,
      [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"],
      (unsigned long)g_drawableWidth, (unsigned long)g_drawableHeight,
@@ -626,10 +657,14 @@ static NSString *zs_perf_report(double seconds) {
     }
     [out appendFormat:@"\n[inclusive UF] %%ofAllSamples=%lu\n", (unsigned long)total];
     zs_perf_append_top(out, g_inclusive, 40, total);
+    [out appendFormat:@"\n[slow frames >18ms: self] samples=%lu\n", (unsigned long)g_slowSamples];
+    zs_perf_append_top(out, g_slowSelf, 25, g_slowSamples);
+    [out appendString:@"\n[slow frames >18ms: inclusive UF]\n"];
+    zs_perf_append_top(out, g_slowInclusive, 30, g_slowSamples);
     [out appendString:@"\n[main stacks] leaf < caller\n"];
     zs_perf_append_top(out, g_stacks, 15, [g_threadSamples countForObject:@"main"]);
 
-    [out appendString:@"\n[timeline] t fps worstMs cpu% gpuMs passes footMB availMB gcUsed/HeapMB therm scene(*=battle)\n"];
+    [out appendString:@"\n[timeline] t fps worstMs cpu%total/main/gfx gpuMs passes footMB availMB gcUsed/HeapMB therm scene(*=battle)\n"];
     [out appendString:g_timeline];
     return out;
 }
@@ -684,7 +719,6 @@ static void zs_perf_begin(void) {
     g_layer = layer;
     g_device = layer.device ?: MTLCreateSystemDefaultDevice();
     if (!zs_perf_install_metal(g_device)) ZLog(@"[ZSPerf] Metal instrumentation unavailable");
-    zs_perf_load_images();
 
     p_gc_used = (int64_t (*)(void))dlsym(RTLD_DEFAULT, "il2cpp_gc_get_used_size");
     p_gc_heap = (int64_t (*)(void))dlsym(RTLD_DEFAULT, "il2cpp_gc_get_heap_size");
@@ -693,12 +727,17 @@ static void zs_perf_begin(void) {
     g_frameCount = 0;
     g_lastPresent = 0;
     g_gpuSeconds = 0;
+    g_gpuEnd = 0;
+    g_lastFrameMs = 0;
     g_commandBuffers = g_renderPasses = g_computePasses = g_blitPasses = 0;
     g_passes = [NSCountedSet set];
     g_drawableWidth = g_drawableHeight = 0;
     os_unfair_lock_unlock(&g_lock);
 
     g_inclusive = [NSCountedSet set];
+    g_slowSelf = [NSCountedSet set];
+    g_slowInclusive = [NSCountedSet set];
+    g_slowSamples = 0;
     g_stacks = [NSCountedSet set];
     g_self = [NSMutableDictionary dictionary];
     g_threadSamples = [NSCountedSet set];
