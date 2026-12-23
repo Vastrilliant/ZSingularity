@@ -143,6 +143,9 @@ void zs_write_settings_dictionary(NSDictionary *dict);
 NSDictionary * _Nullable zs_settings_section(NSString *sectionKey);
 void zs_write_settings_section(NSString *sectionKey, NSDictionary *sectionValue);
 
+BOOL zs_tmp_throttle_enabled(void);
+void zs_set_tmp_throttle_enabled(BOOL enabled);
+
 NSDictionary *zs_current_settings_dictionary(void);
 void zs_persist_current_settings(void);
 void zs_ensure_settings_loaded_from_disk(void);

@@ -2243,7 +2243,13 @@ static const CGFloat kZSSyslogConsoleHeight = 180;
         [weakModsSelf zs_scheduleSave];
     }] forControlEvents:UIControlEventValueChanged];
 
-    UIView *modsActionsCard = zs_make_grouped_action_card(@[loadReloadModsRow, transcoderCodecRow, rgba32PassthroughRow, parallelProcessingRow]);
+    ZSRow *tmpThrottleRow = zs_make_switch_row(@"Throttle text updates", zs_tmp_throttle_enabled());
+    zs_add_unavailable_subtext(tmpThrottleRow, @"Checks UI text scale every 4th frame to save CPU. Text may look soft briefly while zooming.");
+    [tmpThrottleRow.toggle addAction:[UIAction actionWithHandler:^(__kindof UIAction *action) {
+        zs_set_tmp_throttle_enabled(((UISwitch *)action.sender).isOn);
+    }] forControlEvents:UIControlEventValueChanged];
+
+    UIView *modsActionsCard = zs_make_grouped_action_card(@[loadReloadModsRow, transcoderCodecRow, rgba32PassthroughRow, parallelProcessingRow, tmpThrottleRow]);
     modsActionsCard.layer.borderWidth = 1;
     modsActionsCard.layer.borderColor = [zs_accent_green_color() colorWithAlphaComponent:0.2].CGColor;
     [self.stack addArrangedSubview:modsActionsCard];

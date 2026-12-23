@@ -487,7 +487,7 @@ static NSArray<NSDictionary<NSString *, NSString *> *> *zs_syslog_commands(void)
         @{@"name": @"/keepalive", @"desc": @"Toggle Keep Alive"},
         @{@"name": @"/memlog", @"desc": @"Start the RamBypass allocation profiler"},
         @{@"name": @"/reload", @"desc": @"Reload a bundle's textures: /reload CAB-XXXXX"},
-        @{@"name": @"/perf", @"desc": @"Record performance: /perf [seconds|stop]"},
+        @{@"name": @"/perf", @"desc": @"Record performance: /perf [seconds|stop] [canvas]"},
     ];
 }
 

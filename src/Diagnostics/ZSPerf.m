@@ -1,6 +1,7 @@
 #import "ZSPerf.h"
 #import "UIInternal.h"
 #import "Hook.h"
+#import "IL2CppIntrospection.h"
 #import <QuartzCore/CAMetalLayer.h>
 #import <mach/mach.h>
 #import <mach-o/dyld.h>
@@ -82,6 +83,16 @@ static int g_generation;
 
 static int64_t (*p_gc_used)(void);
 static int64_t (*p_gc_heap)(void);
+
+#define ZSPERF_HITCH_MS 100
+#define ZSPERF_MAX_HITCHES 24
+
+static NSMutableArray<NSString *> *g_hitches;
+static BOOL g_censusEnabled;
+static atomic_bool g_censusRan;
+static NSMutableString *g_census;
+static NSMutableDictionary<NSNumber *, NSSet *> *g_censusPrevious;
+static CFTimeInterval g_censusLast;
 
 static IMP g_origPresent;
 static IMP g_origPresentAt;
@@ -356,6 +367,136 @@ static void zs_perf_release_threads(thread_act_array_t threads, mach_msg_type_nu
     vm_deallocate(mach_task_self(), (vm_address_t)threads, sizeof(thread_t) * count);
 }
 
+static void *zs_census_invoke(const void *method, void *obj, void **args) {
+    if (!method) return NULL;
+    void *exception = NULL;
+    void *result = [IL2CppBridge invokeMethod:method onInstance:obj args:args outException:&exception];
+    return exception ? NULL : result;
+}
+
+static void *zs_census_call(void *klass, const char *name, void *obj, void **args, int argc) {
+    const void *method = klass ? [IL2CppBridge methodOnClass:klass name:name argCount:argc] : NULL;
+    return zs_census_invoke(method, obj, args);
+}
+
+static NSUInteger zs_census_length(void *array) {
+    return array ? *(uintptr_t *)((uint8_t *)array + 0x18) : 0;
+}
+
+static void **zs_census_items(void *array) {
+    return (void **)((uint8_t *)array + 0x20);
+}
+
+static NSString *zs_census_path(void *component, void *componentClass, void *transformClass, void *objectClass) {
+    NSMutableArray *parts = [NSMutableArray array];
+    void *transform = zs_census_call(componentClass, "get_transform", component, NULL, 0);
+    for (int depth = 0; transform && depth < 4; depth++) {
+        void *name = zs_census_call(objectClass, "get_name", transform, NULL, 0);
+        [parts insertObject:name ? [IL2CppBridge nsStringFromIl2CppString:name] : @"?" atIndex:0];
+        transform = zs_census_call(transformClass, "get_parent", transform, NULL, 0);
+    }
+    return [parts componentsJoinedByString:@"/"];
+}
+
+static void zs_perf_census(void) {
+    if (!zs_unity_is_ready()) return;
+    void *canvas = [IL2CppBridge classNamed:"Canvas" inNamespace:"UnityEngine" assemblyContains:"UIModule"];
+    void *renderer = [IL2CppBridge classNamed:"CanvasRenderer" inNamespace:"UnityEngine" assemblyContains:"UIModule"];
+    void *transform = [IL2CppBridge classNamed:"Transform" inNamespace:"UnityEngine" assemblyContains:"CoreModule"];
+    void *component = [IL2CppBridge classNamed:"Component" inNamespace:"UnityEngine" assemblyContains:"CoreModule"];
+    void *behaviour = [IL2CppBridge classNamed:"Behaviour" inNamespace:"UnityEngine" assemblyContains:"CoreModule"];
+    void *object = [IL2CppBridge classNamed:"Object" inNamespace:"UnityEngine" assemblyContains:"CoreModule"];
+    void *resources = [IL2CppBridge classNamed:"Resources" inNamespace:"UnityEngine" assemblyContains:"CoreModule"];
+    void *text = [IL2CppBridge classNamed:"TMP_Text" inNamespace:"TMPro" assemblyContains:"TextMeshPro"];
+    if (!canvas || !renderer || !transform || !component || !behaviour || !object || !resources) return;
+    void *type = [IL2CppBridge classNamed:"Type" inNamespace:"System" assemblyContains:"mscorlib"];
+    const void *childrenOfType = [IL2CppBridge methodOnClass:component name:"GetComponentsInChildren" argCount:2 param0ClassIs:type];
+    if (!type || !childrenOfType) return;
+
+    CFTimeInterval begin = CACurrentMediaTime();
+    void *canvasType = [IL2CppBridge reflectionTypeForClass:canvas];
+    void *findArgs[] = { canvasType };
+    void *canvases = zs_census_call(resources, "FindObjectsOfTypeAll", NULL, findArgs, 1);
+    if (!canvases) {
+        [g_census appendString:@"census failed: no canvas list\n"];
+        return;
+    }
+
+    NSMutableDictionary *current = [NSMutableDictionary dictionary];
+    NSMutableArray<NSArray *> *rows = [NSMutableArray array];
+    for (NSUInteger i = 0; i < zs_census_length(canvases); i++) {
+        void *item = zs_census_items(canvases)[i];
+        void *enabled = item ? zs_census_call(behaviour, "get_isActiveAndEnabled", item, NULL, 0) : NULL;
+        if (!enabled || !*((uint8_t *)enabled + 0x10)) continue;
+
+        BOOL includeInactive = NO;
+        void *transformArgs[] = { [IL2CppBridge reflectionTypeForClass:transform], &includeInactive };
+        void *children = zs_census_invoke(childrenOfType, item, transformArgs);
+        void *rendererArgs[] = { [IL2CppBridge reflectionTypeForClass:renderer], &includeInactive };
+        void *renderers = zs_census_invoke(childrenOfType, item, rendererArgs);
+        void *texts = NULL;
+        if (text) {
+            void *textArgs[] = { [IL2CppBridge reflectionTypeForClass:text], &includeInactive };
+            texts = zs_census_invoke(childrenOfType, item, textArgs);
+        }
+
+        NSMutableSet *members = [NSMutableSet set];
+        for (NSUInteger c = 0; c < zs_census_length(children); c++) {
+            [members addObject:@((uintptr_t)zs_census_items(children)[c])];
+        }
+        NSNumber *key = @((uintptr_t)item);
+        NSSet *previous = g_censusPrevious[key];
+        NSUInteger added = 0, removed = 0;
+        if (previous) {
+            NSMutableSet *difference = [members mutableCopy];
+            [difference minusSet:previous];
+            added = difference.count;
+            difference = [previous mutableCopy];
+            [difference minusSet:members];
+            removed = difference.count;
+        }
+        current[key] = members;
+
+        NSString *row = [NSString stringWithFormat:@"objects=%lu renderers=%lu texts=%lu +%lu -%lu%@ %@",
+                         (unsigned long)members.count, (unsigned long)zs_census_length(renderers),
+                         (unsigned long)zs_census_length(texts), (unsigned long)added, (unsigned long)removed,
+                         previous ? @"" : @" new", zs_census_path(item, component, transform, object)];
+        [rows addObject:@[@(members.count), row]];
+    }
+    g_censusPrevious = current;
+    [rows sortUsingComparator:^NSComparisonResult(NSArray *a, NSArray *b) {
+        return [b[0] compare:a[0]];
+    }];
+
+    [g_census appendFormat:@"t=%.0f active=%lu cost=%.0fms\n", begin - g_startTime,
+     (unsigned long)rows.count, (CACurrentMediaTime() - begin) * 1000.0];
+    for (NSUInteger i = 0; i < MIN((NSUInteger)15, rows.count); i++) {
+        [g_census appendFormat:@"  %@\n", rows[i][1]];
+    }
+}
+
+static void zs_perf_record_hitch(float frameMs, CFTimeInterval at, double usedBefore, double heapBefore,
+                                 double usedAfter, double heapAfter, NSArray<NSString *> *samples,
+                                 NSArray<NSString *> *chains, BOOL census) {
+    if (g_hitches.count >= ZSPERF_MAX_HITCHES) return;
+    NSMutableString *entry = [NSMutableString stringWithFormat:@"t=%.1f ms=%.0f gcUsed=%.0f->%.0f gcHeap=%.0f->%.0f samples=%lu%@\n",
+                              at, frameMs, usedBefore, usedAfter, heapBefore, heapAfter,
+                              (unsigned long)samples.count, census ? @" (includes census)" : @""];
+    NSCountedSet *leaves = [[NSCountedSet alloc] initWithArray:samples];
+    NSCountedSet *stacks = [[NSCountedSet alloc] initWithArray:chains];
+    for (NSArray *group in @[@[leaves, @8, @(samples.count)], @[stacks, @4, @(chains.count)]]) {
+        NSCountedSet *set = group[0];
+        NSArray *keys = [set.allObjects sortedArrayUsingComparator:^NSComparisonResult(id a, id b) {
+            NSUInteger x = [set countForObject:a], y = [set countForObject:b];
+            return x > y ? NSOrderedAscending : (x < y ? NSOrderedDescending : NSOrderedSame);
+        }];
+        for (NSUInteger i = 0; i < MIN([group[1] unsignedIntegerValue], keys.count); i++) {
+            [entry appendFormat:@"  %lu/%@ %@\n", (unsigned long)[set countForObject:keys[i]], group[2], keys[i]];
+        }
+    }
+    [g_hitches addObject:entry];
+}
+
 static void *zs_perf_sampler(void *unused) {
     (void)unused;
     pthread_setname_np("zs-perf-sampler");
@@ -367,6 +508,8 @@ static void *zs_perf_sampler(void *unused) {
     NSMutableArray<NSString *> *pendingSelf = [NSMutableArray array];
     NSMutableArray<NSSet *> *pendingInclusive = [NSMutableArray array];
     unsigned int serial = atomic_load(&g_frameSerial);
+    NSMutableArray<NSString *> *mainChains = [NSMutableArray array];
+    double gcUsed = 0, gcHeap = 0;
 
     while (atomic_load(&g_sampling)) {
         @autoreleasepool {
@@ -385,18 +528,41 @@ static void *zs_perf_sampler(void *unused) {
             if (current != serial) {
                 os_unfair_lock_lock(&g_lock);
                 float frameMs = g_lastFrameMs;
+                CFTimeInterval frameEnd = g_lastPresent;
                 os_unfair_lock_unlock(&g_lock);
+                double usedNow = 0, heapNow = 0;
+                if (p_gc_used && p_gc_heap && zs_unity_is_ready()) {
+                    usedNow = p_gc_used() / 1048576.0;
+                    heapNow = p_gc_heap() / 1048576.0;
+                }
+                BOOL census = atomic_exchange(&g_censusRan, false);
+                if (frameMs > ZSPERF_HITCH_MS) {
+                    zs_perf_record_hitch(frameMs, frameEnd - g_startTime, gcUsed, gcHeap, usedNow, heapNow,
+                                         pendingSelf, mainChains, census);
+                }
+                gcUsed = usedNow;
+                gcHeap = heapNow;
                 if (frameMs > 18) {
-                    for (NSString *label in pendingSelf) [g_slowSelf addObject:label];
+                    NSUInteger onCPU = 0;
+                    for (NSString *label in pendingSelf) {
+                        if ([label hasPrefix:@"main(waiting) "]) continue;
+                        [g_slowSelf addObject:label];
+                        onCPU++;
+                    }
                     for (NSSet *set in pendingInclusive) {
                         for (NSString *label in set) [g_slowInclusive addObject:label];
                     }
-                    g_slowSamples += pendingSelf.count;
+                    g_slowSamples += onCPU;
                 }
                 [pendingSelf removeAllObjects];
                 [pendingInclusive removeAllObjects];
+                [mainChains removeAllObjects];
                 serial = current;
             }
+
+            os_unfair_lock_lock(&g_lock);
+            BOOL stalled = g_lastPresent > 0 && CACurrentMediaTime() - g_lastPresent > 0.05;
+            os_unfair_lock_unlock(&g_lock);
 
             for (mach_msg_type_number_t i = 0; i < threadCount; i++) {
                 thread_t thread = threads[i];
@@ -404,7 +570,8 @@ static void *zs_perf_sampler(void *unused) {
                 thread_basic_info_data_t basic;
                 mach_msg_type_number_t basicCount = THREAD_BASIC_INFO_COUNT;
                 if (thread_info(thread, THREAD_BASIC_INFO, (thread_info_t)&basic, &basicCount) != KERN_SUCCESS) continue;
-                if (basic.run_state != TH_STATE_RUNNING || (basic.flags & TH_FLAGS_IDLE)) continue;
+                BOOL running = basic.run_state == TH_STATE_RUNNING && !(basic.flags & TH_FLAGS_IDLE);
+                if (!running && !(stalled && i == 0)) continue;
                 if (thread_suspend(thread) != KERN_SUCCESS) continue;
 
                 uintptr_t frames[ZSPERF_MAX_DEPTH];
@@ -430,6 +597,15 @@ static void *zs_perf_sampler(void *unused) {
                 if (!depth) continue;
 
                 NSString *threadName = names[i];
+                if (i == 0) {
+                    NSMutableArray *hitchChain = [NSMutableArray array];
+                    for (int d = 0; d < MIN(depth, 14); d++) [hitchChain addObject:zs_perf_label(frames[d])];
+                    [mainChains addObject:[hitchChain componentsJoinedByString:@" < "]];
+                }
+                if (!running) {
+                    [pendingSelf addObject:[NSString stringWithFormat:@"main(waiting) %@", zs_perf_label(frames[0])]];
+                    continue;
+                }
                 [g_threadSamples addObject:threadName];
                 NSCountedSet *own_set = g_self[threadName];
                 if (!own_set) g_self[threadName] = own_set = [NSCountedSet set];
@@ -542,6 +718,12 @@ static void zs_perf_tick(void) {
      n ? (gpu - g_tickGPU) * 1000.0 / n : 0, n ? (double)(passes - g_tickPasses) / n : 0,
      footprint, os_proc_available_memory() / 1048576.0, gcUsed, gcHeap, zs_perf_thermal(),
      sceneName, [FPS120Controller shared].isInBattle ? @"*" : @""];
+
+    if (g_censusEnabled && now - g_censusLast >= 10) {
+        g_censusLast = now;
+        atomic_store(&g_censusRan, true);
+        zs_perf_census();
+    }
 
     g_tickTime = now;
     g_tickFrames = frames;
@@ -664,6 +846,12 @@ static NSString *zs_perf_report(double seconds) {
     [out appendString:@"\n[main stacks] leaf < caller\n"];
     zs_perf_append_top(out, g_stacks, 15, [g_threadSamples countForObject:@"main"]);
 
+    [out appendString:@"\n[hitches >100ms]\n"];
+    for (NSString *hitch in g_hitches) [out appendString:hitch];
+    if (g_censusEnabled) {
+        [out appendString:@"\n[canvas census] objects/renderers/texts include nested canvases; +/- since previous census\n"];
+        [out appendString:g_census];
+    }
     [out appendString:@"\n[timeline] t fps worstMs cpu%total/main/gfx gpuMs passes footMB availMB gcUsed/HeapMB therm scene(*=battle)\n"];
     [out appendString:g_timeline];
     return out;
@@ -746,6 +934,11 @@ static void zs_perf_begin(void) {
     g_threadCPUTotal = [NSMutableDictionary dictionary];
     g_timeline = [NSMutableString string];
     g_samplerDone = dispatch_semaphore_create(0);
+    g_hitches = [NSMutableArray array];
+    g_census = [NSMutableString string];
+    g_censusPrevious = [NSMutableDictionary dictionary];
+    g_censusLast = 0;
+    atomic_store(&g_censusRan, false);
     g_gcLast = -1;
     g_gcAllocated = 0;
     g_gcDrops = 0;
@@ -788,7 +981,8 @@ NSString *zs_perf_command(NSString *arguments) {
         return wasRecording ? @"Writing report..." : @"Capture cancelled";
     }
     if (g_busy) return @"Capture already running: /perf stop";
-    double seconds = arguments.length ? arguments.doubleValue : 60;
+    g_censusEnabled = [arguments.lowercaseString containsString:@"canvas"];
+    double seconds = arguments.doubleValue > 0 ? arguments.doubleValue : 60;
     g_duration = MIN(600, MAX(5, seconds));
     g_busy = YES;
     int generation = ++g_generation;

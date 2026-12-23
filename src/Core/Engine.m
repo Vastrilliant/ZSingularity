@@ -6277,3 +6277,110 @@ NSArray<NSDictionary *> *zs_pick_assets_at_screen_point(float x, float y, BOOL m
     if (hits.count > 30) [hits removeObjectsInRange:NSMakeRange(30, hits.count - 30)];
     return hits;
 }
+
+#pragma mark - TextMeshPro scale check throttle
+
+static NSString *const kZSPerformanceSettingsSection = @"performance";
+static NSString *const kZSTMPThrottleKey = @"tmpThrottle";
+
+typedef void (*ZSTMPInternalUpdateFn)(void *self, const void *method);
+
+static ZSTMPInternalUpdateFn g_tmpOriginal;
+static int32_t (*g_tmpFrameCount)(void);
+static int32_t g_tmpLegacyAnimationOffset;
+static BOOL g_tmpThrottle;
+
+static void zs_tmp_internal_update(void *self, const void *method) {
+    if (g_tmpThrottle && !*((const uint8_t *)self + g_tmpLegacyAnimationOffset)) {
+        uint32_t phase = (uint32_t)g_tmpFrameCount() + (uint32_t)((uintptr_t)self >> 6);
+        if (phase & 3) return;
+    }
+    g_tmpOriginal(self, method);
+}
+
+static NSUInteger zs_tmp_swap_vtable(void *klass, void *original, const void *method) {
+    NSUInteger found = 0;
+    uintptr_t words[33];
+    for (uintptr_t base = 0; base < 0x1000; base += 32 * sizeof(uintptr_t)) {
+        vm_size_t got = 0;
+        if (vm_read_overwrite(mach_task_self(), (vm_address_t)klass + base, sizeof(words), (vm_address_t)words, &got) != KERN_SUCCESS) break;
+        for (size_t i = 0; i < 32; i++) {
+            if (words[i + 1] != (uintptr_t)method) continue;
+            void **slot = (void **)((uint8_t *)klass + base + i * sizeof(uintptr_t));
+            if (words[i] == (uintptr_t)zs_tmp_internal_update) found++;
+            else if (words[i] == (uintptr_t)original) {
+                __atomic_store_n(slot, (void *)zs_tmp_internal_update, __ATOMIC_RELEASE);
+                found++;
+            }
+        }
+    }
+    return found;
+}
+
+static void zs_tmp_throttle_install(void) {
+    if (!g_tmpThrottle) return;
+
+    void *base = mt_class("TMPro", "TextMeshProUGUI", "TextMeshPro");
+    void *text = mt_class("TMPro", "TMP_Text", "TextMeshPro");
+    const void *method = mt_method(base, "InternalUpdate", 0);
+    if (!base || !text || !method) return;
+
+    if (!g_tmpOriginal) {
+        int32_t offset = [IL2CppBridge fieldOffsetOnClass:text name:"m_isUsingLegacyAnimationComponent"];
+        void *(*resolve)(const char *) = (void *(*)(const char *))dlsym(RTLD_DEFAULT, "il2cpp_resolve_icall");
+        g_tmpFrameCount = resolve ? (int32_t (*)(void))resolve("UnityEngine.Time::get_frameCount") : NULL;
+        if (offset <= 0 || !g_tmpFrameCount) {
+            ZLog(@"[ZSTMP] field or frame counter unavailable, throttle not installed");
+            return;
+        }
+        g_tmpLegacyAnimationOffset = offset;
+        g_tmpOriginal = (ZSTMPInternalUpdateFn)*(void *const *)method;
+    }
+
+    static const char *const kClasses[][2] = {
+        {"TMPro", "TextMeshProUGUI"},
+        {"TMPro", "CustomRubyTextMeshProUGUI"},
+        {"TMPro", "RubyTextMeshProUGUI"},
+        {"LimbusCompany.UI", "AddressableTextMeshProUGUI"},
+        {"LimbusCompany.UI", "CustomTextMeshProUGUI"},
+        {"LimbusCompany.UI", "TextUIStrikethrough"},
+    };
+    NSUInteger classes = 0;
+    for (size_t i = 0; i < sizeof(kClasses) / sizeof(kClasses[0]); i++) {
+        void *klass = mt_class(kClasses[i][0], kClasses[i][1], "");
+        if (klass && zs_tmp_swap_vtable(klass, (void *)g_tmpOriginal, method)) classes++;
+    }
+    static NSUInteger logged;
+    if (classes != logged) {
+        logged = classes;
+        ZLog(@"[ZSTMP] throttle active on %lu text classes", (unsigned long)classes);
+    }
+}
+
+BOOL zs_tmp_throttle_enabled(void) {
+    return [zs_settings_section(kZSPerformanceSettingsSection)[kZSTMPThrottleKey] boolValue];
+}
+
+void zs_set_tmp_throttle_enabled(BOOL enabled) {
+    NSMutableDictionary *section = [zs_settings_section(kZSPerformanceSettingsSection) mutableCopy] ?: [NSMutableDictionary new];
+    section[kZSTMPThrottleKey] = @(enabled);
+    zs_write_settings_section(kZSPerformanceSettingsSection, section);
+    g_tmpThrottle = enabled;
+    zs_tmp_throttle_install();
+}
+
+__attribute__((constructor))
+static void zs_tmp_throttle_constructor(void) {
+    zs_on_unity_ready(^{
+        g_tmpThrottle = zs_tmp_throttle_enabled();
+        zs_tmp_throttle_install();
+        zs_on_scene_changed(^(int32_t state, int32_t previous) {
+            (void)state;
+            (void)previous;
+            zs_tmp_throttle_install();
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                zs_tmp_throttle_install();
+            });
+        });
+    });
+}
