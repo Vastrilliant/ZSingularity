@@ -6439,6 +6439,151 @@ void zs_set_depth_of_field_disabled(BOOL disabled) {
     zs_dof_install();
 }
 
+#pragma mark - Renderer feature control
+
+static NSString *const kZSSkipDepthKey = @"skipUnusedDepthPass";
+static NSString *const kZSDisabledFeaturesKey = @"disabledRendererFeatures";
+
+static NSMutableSet<NSString *> *g_featuresTurnedOff;
+static NSMutableDictionary<NSValue *, NSNumber *> *g_depthOriginal;
+
+static NSString *zs_feature_class_name(void *feature) {
+    static const char *(*getName)(void *);
+    if (!getName) getName = (const char *(*)(void *))dlsym(RTLD_DEFAULT, "il2cpp_class_get_name");
+    void *klass = [IL2CppBridge classOfInstance:feature];
+    const char *name = (getName && klass) ? getName(klass) : NULL;
+    return name ? @(name) : @"?";
+}
+
+static NSString *zs_feature_key(void *feature) {
+    return [NSString stringWithFormat:@"%@ | %@", zs_feature_class_name(feature), mt_get_instance_string(feature, "get_name") ?: @""];
+}
+
+static BOOL zs_feature_is_active(void *feature) {
+    void *klass = [IL2CppBridge classOfInstance:feature];
+    int32_t off = zs_offset(klass, "m_Active");
+    return off > 0 && *((const uint8_t *)feature + off) != 0;
+}
+
+// Covers every loaded renderer, not only the URP asset's default one.
+static void zs_each_renderer_feature(void (^block)(void *feature)) {
+    void *resources = mt_class("UnityEngine", "Resources", "CoreModule");
+    const void *find = mt_method(resources, "FindObjectsOfTypeAll", 1);
+    void *klass = mt_class("UnityEngine.Rendering.Universal", "ScriptableRendererFeature", "Universal.Runtime");
+    void *type = klass ? zs_type_object(klass) : NULL;
+    if (!find || !type) return;
+    void *args[1] = { type };
+    void *exc = NULL;
+    void *array = [IL2CppBridge invokeMethod:find onInstance:NULL args:args outException:&exc];
+    if (exc || !array) return;
+    uintptr_t count = *(uintptr_t *)((uint8_t *)array + 0x18);
+    for (uintptr_t i = 0; i < count; i++) {
+        void *feature = zs_array_object_at(array, (NSUInteger)i);
+        if (feature) block(feature);
+    }
+}
+
+static NSSet<NSString *> *zs_disabled_features(void) {
+    NSArray *saved = zs_settings_section(kZSPerformanceSettingsSection)[kZSDisabledFeaturesKey];
+    return [NSSet setWithArray:saved ?: @[]];
+}
+
+static void zs_renderer_features_apply(void) {
+    if (!g_featuresTurnedOff) g_featuresTurnedOff = [NSMutableSet new];
+    if (!g_depthOriginal) g_depthOriginal = [NSMutableDictionary new];
+    NSSet<NSString *> *disabled = zs_disabled_features();
+    BOOL skipDepth = zs_skip_unused_depth_enabled();
+
+    zs_each_renderer_feature(^(void *feature) {
+        NSString *key = zs_feature_key(feature);
+        if ([disabled containsObject:key]) {
+            if (zs_feature_is_active(feature)) {
+                zs_set_feature_active(feature, NO);
+                [g_featuresTurnedOff addObject:key];
+            }
+        } else if ([g_featuresTurnedOff containsObject:key]) {
+            // Only restore what this tweak turned off.
+            zs_set_feature_active(feature, YES);
+            [g_featuresTurnedOff removeObject:key];
+        }
+
+        if (![zs_feature_class_name(feature) isEqualToString:@"BattleRenderCostFeature"]) return;
+        int32_t off = zs_offset([IL2CppBridge classOfInstance:feature], "_allowDepthOnDemand");
+        if (off <= 0) return;
+        uint8_t *flag = (uint8_t *)feature + off;
+        NSValue *ref = [NSValue valueWithPointer:feature];
+        if (skipDepth) {
+            if (!g_depthOriginal[ref]) g_depthOriginal[ref] = @(*flag);
+            *flag = 1;
+        } else if (g_depthOriginal[ref]) {
+            *flag = g_depthOriginal[ref].unsignedCharValue;
+            [g_depthOriginal removeObjectForKey:ref];
+        }
+    });
+}
+
+BOOL zs_skip_unused_depth_enabled(void) {
+    return [zs_settings_section(kZSPerformanceSettingsSection)[kZSSkipDepthKey] boolValue];
+}
+
+void zs_set_skip_unused_depth_enabled(BOOL enabled) {
+    NSMutableDictionary *section = [zs_settings_section(kZSPerformanceSettingsSection) mutableCopy] ?: [NSMutableDictionary new];
+    section[kZSSkipDepthKey] = @(enabled);
+    zs_write_settings_section(kZSPerformanceSettingsSection, section);
+    zs_renderer_features_apply();
+}
+
+BOOL zs_renderer_feature_disabled(NSString *key) {
+    return [zs_disabled_features() containsObject:key];
+}
+
+void zs_set_renderer_feature_disabled(NSString *key, BOOL disabled) {
+    NSMutableDictionary *section = [zs_settings_section(kZSPerformanceSettingsSection) mutableCopy] ?: [NSMutableDictionary new];
+    NSMutableSet *set = [zs_disabled_features() mutableCopy];
+    if (disabled) [set addObject:key];
+    else [set removeObject:key];
+    section[kZSDisabledFeaturesKey] = set.allObjects;
+    zs_write_settings_section(kZSPerformanceSettingsSection, section);
+    zs_renderer_features_apply();
+}
+
+NSArray<NSString *> *zs_renderer_feature_keys(void) {
+    NSMutableSet<NSString *> *keys = [zs_disabled_features() mutableCopy];
+    zs_each_renderer_feature(^(void *feature) {
+        [keys addObject:zs_feature_key(feature)];
+    });
+    return [keys.allObjects sortedArrayUsingSelector:@selector(compare:)];
+}
+
+static NSString *zs_renderer_features_report(void) {
+    NSMutableString *out = [NSMutableString stringWithString:@"[renderer features]"];
+    zs_each_renderer_feature(^(void *feature) {
+        [out appendFormat:@"\n  %@ active=%d", zs_feature_key(feature), zs_feature_is_active(feature)];
+        if (![zs_feature_class_name(feature) isEqualToString:@"BattleRenderCostFeature"]) return;
+        void *klass = [IL2CppBridge classOfInstance:feature];
+        for (NSString *field in @[@"_allowCustomBloom", @"_allowDepthOnDemand"]) {
+            int32_t off = zs_offset(klass, field.UTF8String);
+            if (off > 0) [out appendFormat:@" %@=%d", field, *((const uint8_t *)feature + off)];
+        }
+    });
+    // Order matters: the depth switch only helps passes that run after BattleRenderCostFeature.
+    void *list = zs_get_renderer_features_list();
+    if (list) {
+        void *listClass = [IL2CppBridge classOfInstance:list];
+        const void *getCount = zs_method(listClass, "get_Count", 0);
+        const void *getItem = zs_method(listClass, "get_Item", 1);
+        void *exc = NULL;
+        int32_t count = (getCount && getItem) ? zs_unbox_int32([IL2CppBridge invokeMethod:getCount onInstance:list args:NULL outException:&exc]) : 0;
+        [out appendString:@"\n[default renderer order]"];
+        for (int32_t i = 0; i < count; i++) {
+            void *args[1] = { &i };
+            void *item = [IL2CppBridge invokeMethod:getItem onInstance:list args:args outException:&exc];
+            if (item) [out appendFormat:@" %d:%@", i, zs_feature_class_name(item)];
+        }
+    }
+    return out;
+}
+
 NSString *zs_performance_mods_summary(BOOL resetCounters) {
     NSString *summary = [NSString stringWithFormat:@"textThrottle=%@ classes=%lu ran=%llu skipped=%llu disableDOF=%@ hooked=%d blocked=%llu",
                          g_tmpThrottle ? @"on" : @"off", (unsigned long)g_tmpClasses, g_tmpRan, g_tmpSkipped,
@@ -6448,12 +6593,14 @@ NSString *zs_performance_mods_summary(BOOL resetCounters) {
         g_tmpSkipped = 0;
         g_dofBlocked = 0;
     }
-    return summary;
+    return [summary stringByAppendingFormat:@" skipDepth=%@\n%@",
+            zs_skip_unused_depth_enabled() ? @"on" : @"off", zs_renderer_features_report()];
 }
 
 static void zs_performance_mods_install(void) {
     zs_tmp_throttle_install();
     zs_dof_install();
+    zs_renderer_features_apply();
 }
 
 __attribute__((constructor))
