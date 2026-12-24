@@ -76,6 +76,7 @@ const PIECE = 1 << 22;
 const DATA_PATH_ICALL = "UnityEngine.Application::get_dataPath";
 const PERSISTENT_PATH_ICALL = "UnityEngine.Application::get_persistentDataPath";
 const GC_WILD = [11, 48];
+const GBLS_WILD = [13, 18, 21];
 const CELL_LIST = 7;
 const CELL_CTOR = 5;
 const CELL_ADD = 3;
@@ -646,10 +647,18 @@ async function planDropdown(c) {
   const valueOff = ((gv[0] >>> 10) & 0xfff) * 4;
   if (((gv[0] & 0xffc003ff) >>> 0) !== 0xb9400000 || gv[1] !== RET || valueOff < 0x20 || valueOff > 0x400) return { status: "skip", stage: "value-field" };
 
-  const gls = starts[idx.gd + 1];
+  const gls = starts[idx.gbls - 1];
   const glsEnd = fnEnd(gls);
   const glsWords = words32(await read(gls, glsEnd - gls));
-  if (glsEnd - gls < 0x40 || glsEnd - gls > 0xc0 || glsWords[0] !== 0xa9be4ff4 || !glsWords.includes(0xf9400800) || !glsWords.includes(RET)) return { status: "skip", stage: "last-selected" };
+  let hasField = glsWords.includes(0xf9400800);
+  for (let i = 0; i < glsWords.length && !hasField; i++) {
+    if (glsWords[i] >>> 26 !== B_OP) continue;
+    const target = gls + i * 4 + signExtend(glsWords[i] & 0x3ffffff, 26) * 4;
+    const k = startIndex(starts, target);
+    if (k < 0 || k + 1 >= starts.length || starts[k + 1] - target > 0x40) continue;
+    hasField = (await wordsAt(target)).includes(0xf9400800);
+  }
+  if (glsEnd - gls < 0x40 || glsEnd - gls > 0xc0 || glsWords[0] !== 0xa9be4ff4 || !hasField || !glsWords.includes(RET)) return { status: "skip", stage: "last-selected" };
 
   const okFn = starts[idx.gc + 2];
   const closeFn = starts[idx.gc + 3];
@@ -705,7 +714,7 @@ export async function findLocalizeSite(read, onProgress) {
     { id: "gd", hex: FINGERPRINT_HEX },
     { id: "gc", hex: FP_GC, wild: GC_WILD },
     { id: "get", hex: FP_GET },
-    { id: "gbls", hex: FP_GBLS },
+    { id: "gbls", hex: FP_GBLS, wild: GBLS_WILD },
     { id: "gfn", hex: FP_GFN },
     { id: "add", hex: FP_ADD },
     { id: "addopts", hex: FP_ADDOPTS },
@@ -760,16 +769,16 @@ export async function findLocalizeSite(read, onProgress) {
   }
   if (cells.length !== 9) return { status: "unexpected", stage: "cells", offset: gc };
 
-  const noneKey = starts[idx.gd - 1];
-  const dirs = starts[idx.gd - 2];
-  let headIdx = idx.gd - 3;
-  if (starts[headIdx] === gc || starts[headIdx] === one.get) headIdx--;
+  if (idx.gbls < 4) return { status: "unexpected", stage: "dirs", offset: one.gbls };
+  const noneKey = starts[idx.gbls - 2];
+  const dirs = starts[idx.gbls - 3];
+  const headIdx = idx.gbls - 4;
   const head = starts[headIdx];
   const dirsWords = words32(await read(dirs, noneKey - dirs));
   let dirsCalls = 0;
   for (let i = 0; i < dirsWords.length; i++) if (blTargetIn(dirsWords, i, dirs) === one.gd) dirsCalls++;
   if (dirsCalls < 1) return { status: "unexpected", stage: "dirs", offset: dirs };
-  if (one.gd - noneKey > 0x100 || noneKey - dirs < 0x20) return { status: "unexpected", stage: "nonekey", offset: noneKey };
+  if (starts[idx.gbls - 1] - noneKey > 0x100 || noneKey - dirs < 0x20) return { status: "unexpected", stage: "nonekey", offset: noneKey };
   const headOrig = await rdWord(head);
   if (fnEnd(head) - head !== 8 || (headOrig !== NOP_RET0 && headOrig !== RET1) || (await rdWord(head + 4)) !== RET) return { status: "unexpected", stage: "isrunning", offset: head };
 

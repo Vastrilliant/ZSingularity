@@ -1042,7 +1042,7 @@ typedef struct {
 typedef struct {
     uint32_t *fp;
     size_t length;
-    int wild[2];
+    int wild[3];
     int wildCount;
     int tolerance;
     ZSBPScanHit *hits;
@@ -1650,7 +1650,7 @@ typedef struct {
     ZSBPBuf b;
     const ZSBPText *text;
     const ZSBPStarts *starts;
-    int64_t idxGd;
+    int64_t idxGbls;
     int64_t idxGc;
     int64_t idxGet;
     uint64_t gd;
@@ -1856,11 +1856,11 @@ static void zsbp_plan_dropdown(const ZSBPDropCtx *c, ZSBPResult *r) {
         return;
     }
 
-    if ((size_t)(c->idxGd + 1) >= starts->n || (size_t)(c->idxGc + 3) >= starts->n) {
+    if (c->idxGbls < 1 || (size_t)(c->idxGc + 3) >= starts->n) {
         zsbp_skip(r, "error");
         return;
     }
-    uint64_t gls = starts->v[c->idxGd + 1];
+    uint64_t gls = starts->v[c->idxGbls - 1];
     size_t glsCount;
     const uint32_t *glsWords = zsbp_fn_words(b, starts, gls, &glsCount);
     if (!glsWords) {
@@ -1873,6 +1873,16 @@ static void zsbp_plan_dropdown(const ZSBPDropCtx *c, ZSBPResult *r) {
     for (size_t i = 0; i < glsCount; i++) {
         if (glsWords[i] == 0xf9400800u) hasField = true;
         if (glsWords[i] == ZSBP_RET) hasRet = true;
+    }
+    for (size_t i = 0; i < glsCount && !hasField; i++) {
+        if ((glsWords[i] >> 26) != ZSBP_B_OP) continue;
+        uint64_t target = gls + i * 4 + (uint64_t)(zsbp_sext(glsWords[i] & 0x3ffffffu, 26) * 4);
+        size_t calleeCount;
+        const uint32_t *callee = zsbp_fn_words(b, starts, target, &calleeCount);
+        if (!callee || calleeCount > 16) continue;
+        for (size_t k = 0; k < calleeCount; k++) {
+            if (callee[k] == 0xf9400800u) hasField = true;
+        }
     }
     if (glsSize < 0x40 || glsSize > 0xc0 || glsWords[0] != 0xa9be4ff4u || !hasField || !hasRet) {
         zsbp_skip(r, "last-selected");
@@ -1983,6 +1993,12 @@ static void zsbp_find_localize_inner(ZSBPBuf b, ZSBPResult *r, ZSBPArena *arena)
             specs[s].wild[1] = 48;
             specs[s].wildCount = 2;
         }
+        if (s == SPEC_GBLS) {
+            specs[s].wild[0] = 13;
+            specs[s].wild[1] = 18;
+            specs[s].wild[2] = 21;
+            specs[s].wildCount = 3;
+        }
     }
 
     zsbp_scan_specs(b, &t, specs, SPEC_COUNT);
@@ -2073,11 +2089,10 @@ static void zsbp_find_localize_inner(ZSBPBuf b, ZSBPResult *r, ZSBPArena *arena)
         size_t cellCount = zsbp_init_cells(gcWords, gcCount, gc, &t, cells, 9);
         if (cellCount != 9) { zsbp_unexpected(r, "cells", gc); break; }
 
-        if (idxGd < 4 || (size_t)(idxGd + 1) >= starts.n) { zsbp_unexpected(r, "dirs", one[SPEC_GD]); break; }
-        uint64_t noneKey = starts.v[idxGd - 1];
-        uint64_t dirs = starts.v[idxGd - 2];
-        int64_t headIdx = idxGd - 3;
-        if (starts.v[headIdx] == gc || starts.v[headIdx] == one[SPEC_GET]) headIdx--;
+        if (idxGbls < 4) { zsbp_unexpected(r, "dirs", one[SPEC_GBLS]); break; }
+        uint64_t noneKey = starts.v[idxGbls - 2];
+        uint64_t dirs = starts.v[idxGbls - 3];
+        int64_t headIdx = idxGbls - 4;
         uint64_t head = starts.v[headIdx];
         if (noneKey <= dirs) { zsbp_unexpected(r, "dirs", dirs); break; }
         const uint32_t *dirsWords = zsbp_words(b, dirs, noneKey - dirs);
@@ -2087,7 +2102,7 @@ static void zsbp_find_localize_inner(ZSBPBuf b, ZSBPResult *r, ZSBPArena *arena)
             if (zsbp_bl_is(dirsWords, i, dirs, one[SPEC_GD])) dirsCalls++;
         }
         if (dirsCalls < 1) { zsbp_unexpected(r, "dirs", dirs); break; }
-        if (one[SPEC_GD] - noneKey > 0x100 || noneKey - dirs < 0x20) { zsbp_unexpected(r, "nonekey", noneKey); break; }
+        if (starts.v[idxGbls - 1] - noneKey > 0x100 || noneKey - dirs < 0x20) { zsbp_unexpected(r, "nonekey", noneKey); break; }
         uint32_t headOrig = zsbp_u32(b, head);
         uint64_t headEnd = zsbp_fn_end(&starts, head);
         if (headEnd < head || headEnd - head != 8 || (headOrig != ZSBP_NOP_RET0 && headOrig != ZSBP_RET1) || zsbp_u32(b, head + 4) != ZSBP_RET) {
@@ -2286,7 +2301,7 @@ static void zsbp_find_localize_inner(ZSBPBuf b, ZSBPResult *r, ZSBPArena *arena)
             ctx.b = b;
             ctx.text = &t;
             ctx.starts = &starts;
-            ctx.idxGd = idxGd;
+            ctx.idxGbls = idxGbls;
             ctx.idxGc = idxGc;
             ctx.idxGet = idxGet;
             ctx.gd = one[SPEC_GD];
