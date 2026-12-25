@@ -106,6 +106,14 @@ workflows:
               -o "astcenc-obj/$(basename "${source%.cpp}").o"
           done
 
+
+      - name: Install Metal Toolchain
+        script: |
+          set -euo pipefail
+          xcodebuild -runFirstLaunch
+          xcodebuild -downloadComponent metalToolchain
+          xcrun -sdk iphoneos metal -v
+
       - name: Compile Metal transcoder
         script: |
           set -euo pipefail
