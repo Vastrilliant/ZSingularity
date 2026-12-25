@@ -5,6 +5,8 @@
 #import "IL2CppIntrospection.h"
 #import "ZTweakLog.h"
 
+#import <CoreGraphics/CoreGraphics.h>
+#import <ImageIO/ImageIO.h>
 #import <dlfcn.h>
 
 NSNotificationName const ZSLetheModsDidChangeNotification = @"ZSLetheModsDidChange";
@@ -14,6 +16,8 @@ static NSString * const kLMDataFolder = @"custom_limbus_data";
 static NSString * const kLMUnlistedKind = @"mirror-dungeon-common-data";
 static NSString * const kLMLocaleFolder = @"custom_limbus_locale";
 static NSString * const kLMStoredLocale = @"_locale";
+static NSString * const kLMSpriteFolder = @"custom_sprites";
+static NSString * const kLMStoredSprites = @"_sprites";
 static const NSTimeInterval kLMUploadTimeout = 10;
 
 static NSUInteger gGeneration = 1;
@@ -47,6 +51,10 @@ static NSArray<NSDictionary *> *gTextPlan;
 static NSString *gTextPlanLanguage;
 static NSMutableDictionary<NSString *, NSValue *> *gTextObjects;
 static NSMutableSet<NSString *> *gTextMissingLists;
+
+static NSDictionary<NSString *, NSString *> *gSpritePaths;
+static NSMutableDictionary<NSString *, NSValue *> *gSprites;
+static NSMutableSet<NSString *> *gSpritesShown;
 
 static BOOL LMValidKind(NSString *kind) {
     static NSRegularExpression *pattern;
@@ -529,6 +537,224 @@ static void LMStartTextWatch(void) {
     dispatch_resume(timer);
 }
 
+static BOOL LMAlive(void *object) {
+    return object && *(void **)((uint8_t *)object + 0x10);
+}
+
+static void *LMField(void *instance, const char *name) {
+    if (!instance) return NULL;
+    int32_t offset = [IL2CppBridge fieldOffsetOnClass:[IL2CppBridge classOfInstance:instance] name:name];
+    return offset >= 0 ? *(void **)((uint8_t *)instance + offset) : NULL;
+}
+
+static int32_t LMIntField(void *instance, const char *name) {
+    if (!instance) return 0;
+    int32_t offset = [IL2CppBridge fieldOffsetOnClass:[IL2CppBridge classOfInstance:instance] name:name];
+    return offset >= 0 ? *(int32_t *)((uint8_t *)instance + offset) : 0;
+}
+
+static void LMRetainUnityObject(void *object) {
+    uintptr_t (*gcHandle)(void *, bool) = dlsym(RTLD_DEFAULT, "il2cpp_gchandle_new");
+    if (gcHandle) gcHandle(object, false);
+    int32_t hideFlags = 61;
+    void *args[] = { &hideFlags };
+    LMInvoke(object, [IL2CppBridge classOfInstance:object], "set_hideFlags", 1, args);
+}
+
+static NSMutableData *LMDecodePNG(NSString *path, int32_t *outWidth, int32_t *outHeight) {
+    CGImageSourceRef source = CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:path], NULL);
+    if (!source) return nil;
+    CGImageRef image = CGImageSourceCreateImageAtIndex(source, 0, NULL);
+    CFRelease(source);
+    if (!image) return nil;
+    size_t width = CGImageGetWidth(image);
+    size_t height = CGImageGetHeight(image);
+    if (!width || !height || width > 2048 || height > 2048) {
+        CGImageRelease(image);
+        return nil;
+    }
+
+    NSMutableData *pixels = [NSMutableData dataWithLength:width * height * 4];
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef context = CGBitmapContextCreate(pixels.mutableBytes, width, height, 8, width * 4, space,
+                                                 (CGBitmapInfo)kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(space);
+    if (!context) {
+        CGImageRelease(image);
+        return nil;
+    }
+    CGContextTranslateCTM(context, 0, height);
+    CGContextScaleCTM(context, 1, -1);
+    CGContextDrawImage(context, CGRectMake(0, 0, width, height), image);
+    CGContextRelease(context);
+    CGImageRelease(image);
+
+    uint8_t *bytes = pixels.mutableBytes;
+    for (size_t i = 0; i < width * height * 4; i += 4) {
+        uint8_t alpha = bytes[i + 3];
+        if (!alpha || alpha == 255) continue;
+        for (size_t c = 0; c < 3; c++) bytes[i + c] = (uint8_t)MIN(255, bytes[i + c] * 255 / alpha);
+    }
+    *outWidth = (int32_t)width;
+    *outHeight = (int32_t)height;
+    return pixels;
+}
+
+static void *LMCreateSprite(NSString *path) {
+    int32_t width = 0, height = 0;
+    NSMutableData *pixels = LMDecodePNG(path, &width, &height);
+    void *textureClass = [IL2CppBridge classNamed:"Texture2D" inNamespace:"UnityEngine" assemblyContains:"CoreModule"];
+    void *spriteClass = [IL2CppBridge classNamed:"Sprite" inNamespace:"UnityEngine" assemblyContains:"CoreModule"];
+    if (!pixels || !textureClass || !spriteClass) return NULL;
+
+    const void *constructor = [IL2CppBridge methodOnClass:textureClass name:".ctor" argCount:8];
+    void *texture = constructor ? [IL2CppBridge newObjectForClass:textureClass] : NULL;
+    if (!texture) return NULL;
+    int32_t format = 4, mipCount = 1;
+    bool linear = false, uninitialized = false, ignoreLimit = true;
+    void *constructorArgs[] = { &width, &height, &format, &mipCount, &linear, &uninitialized, &ignoreLimit, NULL };
+    void *exception = NULL;
+    [IL2CppBridge invokeMethod:constructor onInstance:texture args:constructorArgs outException:&exception];
+    if (exception || !LMAlive(texture)) return NULL;
+    LMRetainUnityObject(texture);
+
+    void *data = pixels.mutableBytes;
+    int32_t size = (int32_t)pixels.length;
+    void *loadArgs[] = { &data, &size };
+    LMInvoke(texture, textureClass, "LoadRawTextureData", 2, loadArgs);
+    LMInvoke(texture, textureClass, "Apply", 0, NULL);
+
+    float rect[4] = { 0, 0, (float)width, (float)height };
+    float pivot[2] = { 0.5f, 0.5f };
+    float pixelsPerUnit = 100;
+    uint32_t extrude = 0;
+    void *spriteArgs[] = { texture, rect, pivot, &pixelsPerUnit, &extrude };
+    void *sprite = LMInvoke(NULL, spriteClass, "Create", 5, spriteArgs);
+    if (sprite) LMRetainUnityObject(sprite);
+    return sprite;
+}
+
+static void *LMSpriteForKey(NSString *key) {
+    NSString *path = gSpritePaths[key];
+    if (!path) return NULL;
+    void *sprite = gSprites[key].pointerValue;
+    if (LMAlive(sprite)) return sprite;
+    if (gSprites[key] && !sprite) return NULL;
+    sprite = LMCreateSprite(path);
+    gSprites[key] = [NSValue valueWithPointer:sprite];
+    if (!sprite) ZLog(@"[Lethe] sprite %@ could not be created", key);
+    return sprite;
+}
+
+static NSString *LMSpriteKeyForID(int32_t skillID) {
+    NSString *key = [NSString stringWithFormat:@"skill_%d", skillID];
+    return gSpritePaths[key] ? key : nil;
+}
+
+static NSString *LMSpriteKeyForSkill(void *skill) {
+    if (!skill) return nil;
+    void *icon = LMGet(skill, "GetSkillIconID");
+    if (icon) {
+        NSString *key = [@"skill_" stringByAppendingString:[IL2CppBridge nsStringFromIl2CppString:icon] ?: @""];
+        if (gSpritePaths[key]) return key;
+    }
+    void *boxed = LMGet(skill, "GetID");
+    return boxed ? LMSpriteKeyForID(*(int32_t *)((uint8_t *)boxed + 0x10)) : nil;
+}
+
+static void LMShowSprite(void *image, NSString *key, NSString *origin) {
+    if (!key || !LMAlive(image)) return;
+    void *sprite = LMSpriteForKey(key);
+    if (!sprite || LMGet(image, "get_sprite") == sprite) return;
+    void *imageClass = [IL2CppBridge classOfInstance:image];
+    void *spriteArgs[] = { sprite };
+    LMInvoke(image, imageClass, "set_sprite", 1, spriteArgs);
+    bool enabled = true;
+    void *enabledArgs[] = { &enabled };
+    LMInvoke(image, imageClass, "set_enabled", 1, enabledArgs);
+    void *object = LMGet(image, "get_gameObject");
+    if (object) LMInvoke(object, [IL2CppBridge classOfInstance:object], "SetActive", 1, enabledArgs);
+    NSString *shown = [NSString stringWithFormat:@"%@ on %@", key, origin];
+    if (![gSpritesShown containsObject:shown]) {
+        [gSpritesShown addObject:shown];
+        ZLog(@"[Lethe] sprite %@", shown);
+    }
+}
+
+static void LMForEachLive(const char *className, const char *namespaze, void (^block)(void *instance)) {
+    void *klass = [IL2CppBridge classNamed:className inNamespace:namespaze assemblyContains:"Assembly-CSharp"];
+    void *type = klass ? [IL2CppBridge reflectionTypeForClass:klass] : NULL;
+    void *resources = [IL2CppBridge classNamed:"Resources" inNamespace:"UnityEngine" assemblyContains:"CoreModule"];
+    if (!type || !resources) return;
+    void *args[] = { type };
+    void *array = LMInvoke(NULL, resources, "FindObjectsOfTypeAll", 1, args);
+    if (!array) return;
+    uintptr_t count = *(uintptr_t *)((uint8_t *)array + 0x18);
+    void **items = (void **)((uint8_t *)array + 0x20);
+    for (uintptr_t i = 0; i < count; i++) {
+        if (LMAlive(items[i])) block(items[i]);
+    }
+}
+
+static void LMApplySprites(void) {
+    if (!gSpritePaths.count) return;
+    NSMutableSet<NSValue *> *handled = [NSMutableSet set];
+    void (^show)(void *, NSString *, NSString *) = ^(void *image, NSString *key, NSString *origin) {
+        NSValue *identity = [NSValue valueWithPointer:image];
+        if (!image || !key || [handled containsObject:identity]) return;
+        [handled addObject:identity];
+        LMShowSprite(image, key, origin);
+    };
+
+    LMForEachLive("UnitInformationSkillSlot", "", ^(void *slot) {
+        void *box = LMField(slot, "_skillBoxData");
+        if (!box) return;
+        NSString *key = LMSpriteKeyForSkill(LMField(box, "skillModel"));
+        if (!key) {
+            int32_t offset = [IL2CppBridge fieldOffsetOnClass:[IL2CppBridge classOfInstance:box] name:"skillUIData"];
+            if (offset >= 0) key = LMSpriteKeyForID(*(int32_t *)((uint8_t *)box + offset));
+        }
+        show(LMField(LMField(LMField(slot, "_skillIcon"), "_skillIconUI"), "img_skillIcon"), key, @"skill info");
+    });
+    LMForEachLive("SkillIconUIButton", "", ^(void *button) {
+        show(LMField(LMField(button, "_skillIcon"), "img_skillIcon"),
+             LMSpriteKeyForSkill(LMField(button, "_skillModel")), @"skill button");
+    });
+    LMForEachLive("OperationSkillSlot", "BattleUI.Operation", ^(void *slot) {
+        show(LMField(slot, "img_skillIcon"), LMSpriteKeyForSkill(LMField(slot, "_skill")), @"battle slot");
+    });
+    LMForEachLive("SkillIconUI", "BattleUI.BattleUnit", ^(void *icon) {
+        show(LMField(icon, "img_skillIcon"), LMSpriteKeyForID(LMIntField(icon, "_currentSetSkillId")), @"skill icon");
+    });
+}
+
+static void LMLoadSpritePaths(void) {
+    NSMutableDictionary<NSString *, NSString *> *paths = [NSMutableDictionary dictionary];
+    for (NSDictionary *mod in [LetheMods mods]) {
+        if (![mod[@"enabled"] boolValue]) continue;
+        NSString *folder = [[LMRoot() stringByAppendingPathComponent:mod[@"id"]] stringByAppendingPathComponent:kLMStoredSprites];
+        for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:folder error:nil]) {
+            paths[name.stringByDeletingPathExtension] = [folder stringByAppendingPathComponent:name];
+        }
+    }
+    gSpritePaths = paths;
+    [gSprites removeAllObjects];
+    [gSpritesShown removeAllObjects];
+}
+
+static void LMStartSpriteWatch(void) {
+    static dispatch_source_t timer;
+    LMLoadSpritePaths();
+    timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+    dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 2), NSEC_PER_SEC / 2, NSEC_PER_SEC / 10);
+    dispatch_source_set_event_handler(timer, ^{
+        @autoreleasepool {
+            LMApplySprites();
+        }
+    });
+    dispatch_resume(timer);
+}
+
 static void LMChanged(void) {
     @synchronized (gContent) {
         [gContent removeAllObjects];
@@ -536,6 +762,7 @@ static void LMChanged(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         gTextPlan = nil;
         [gTextApplied removeAllObjects];
+        LMLoadSpritePaths();
     });
     dispatch_async(LMQueue(), ^{
         gGeneration++;
@@ -605,6 +832,15 @@ static void LMChanged(void) {
         BOOL isData = [parts[index] isEqualToString:kLMDataFolder] && index + 2 < parts.count;
         BOOL isText = [parts[index] isEqualToString:kLMLocaleFolder] && index + 4 == parts.count;
         NSString *kind = isData ? parts[index + 1] : nil;
+        if ([parts[index] isEqualToString:kLMSpriteFolder]) {
+            NSString *file = parts.lastObject;
+            if ([file hasPrefix:@"skill_"] && [file.pathExtension isEqualToString:@"png"]) {
+                [mod[@"files"] addObject:@{@"folder": kLMStoredSprites, @"kind": kLMStoredSprites, @"path": path}];
+            } else {
+                [mod[@"unsupported"] addObject:@"custom_sprites other than skill icons"];
+            }
+            continue;
+        }
         if ((!kind || !LMValidKind(kind)) && !isText) {
             [mod[@"unsupported"] addObject:kind ?: parts[index]];
             continue;
@@ -648,19 +884,24 @@ static void LMChanged(void) {
             NSString *folder = [destination stringByAppendingPathComponent:file[@"folder"]];
             [fm createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:nil];
             NSUInteger number = kinds[kind].unsignedIntegerValue;
-            NSString *target = [folder stringByAppendingPathComponent:
-                                [NSString stringWithFormat:@"%lu-%@", (unsigned long)number, [file[@"path"] lastPathComponent]]];
+            NSString *stored = [kind isEqualToString:kLMStoredSprites]
+                ? [file[@"path"] lastPathComponent]
+                : [NSString stringWithFormat:@"%lu-%@", (unsigned long)number, [file[@"path"] lastPathComponent]];
+            NSString *target = [folder stringByAppendingPathComponent:stored];
             copied = [fm copyItemAtPath:file[@"path"] toPath:target error:nil] && copied;
             kinds[kind] = @(number + 1);
         }
         NSNumber *texts = kinds[kLMStoredLocale] ?: @0;
         [kinds removeObjectForKey:kLMStoredLocale];
+        NSNumber *sprites = kinds[kLMStoredSprites] ?: @0;
+        [kinds removeObjectForKey:kLMStoredSprites];
 
         NSDictionary *info = @{@"name": name,
                                @"enabled": existing[@"enabled"] ?: @YES,
                                @"added": existing[@"added"] ?: NSDate.date,
                                @"kinds": kinds,
                                @"texts": texts,
+                               @"sprites": sprites,
                                @"unsupported": [mod[@"unsupported"] allObjects]};
         if (!copied || ![info writeToFile:LMInfoPath(modID) atomically:YES]) {
             [fm removeItemAtPath:destination error:nil];
@@ -724,6 +965,10 @@ static void LMChanged(void) {
             [lines addObject:applied ? [NSString stringWithFormat:@"%@ entries applied", applied] : @"Applies when the next screen loads"];
         }
     }
+    NSUInteger sprites = [mod[@"sprites"] unsignedIntegerValue];
+    if (sprites) {
+        [lines addObject:[NSString stringWithFormat:@"Skill icons (%lu file%@)", (unsigned long)sprites, sprites == 1 ? @"" : @"s"]];
+    }
     if ([mod[@"unsupported"] count]) {
         [lines addObject:[NSString stringWithFormat:@"Not loaded: %@", [mod[@"unsupported"] componentsJoinedByString:@", "]]];
     }
@@ -738,6 +983,7 @@ static void LMChanged(void) {
             zs_lethe_scripts_install();
             dispatch_async(dispatch_get_main_queue(), ^{
                 LMStartTextWatch();
+                LMStartSpriteWatch();
             });
         });
     });
@@ -750,6 +996,8 @@ static void LMChanged(void) {
     gTextApplied = [NSMutableDictionary dictionary];
     gTextObjects = [NSMutableDictionary dictionary];
     gTextMissingLists = [NSMutableSet set];
+    gSprites = [NSMutableDictionary dictionary];
+    gSpritesShown = [NSMutableSet set];
 }
 
 + (void)syncWithUserAuth:(NSDictionary *)userAuth completion:(dispatch_block_t)completion {
