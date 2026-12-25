@@ -1,6 +1,7 @@
 #import "UIInternal.h"
 #import "BinaryPatcher.h"
 #import "ZSPerf.h"
+#import "LetheRedirect.h"
 
 @implementation UserInterface (Diagnostics)
 
@@ -484,6 +485,7 @@ static NSArray<NSDictionary<NSString *, NSString *> *> *zs_syslog_commands(void)
         @{@"name": @"/patchlc", @"desc": @"Patch an IPA for LiveContainer"},
         @{@"name": @"/patchbinary", @"desc": @"Patch the app's UnityFramework (LiveContainer)"},
         @{@"name": @"/createlogos", @"desc": @"Pack a logo folder or zip into a .zs"},
+        @{@"name": @"/lethe", @"desc": @"Toggle Lethe request logging"},
         @{@"name": @"/keepalive", @"desc": @"Toggle Keep Alive"},
         @{@"name": @"/memlog", @"desc": @"Start the RamBypass allocation profiler"},
         @{@"name": @"/reload", @"desc": @"Reload a bundle's textures: /reload CAB-XXXXX"},
@@ -738,6 +740,10 @@ static BOOL zs_syslog_command_takes_arguments(NSString *name) {
         [self zs_patchBinaryCommand];
     } else if ([name isEqualToString:@"/createlogos"]) {
         [self zs_createLogosTapped];
+    } else if ([name isEqualToString:@"/lethe"]) {
+        BOOL enabled = !LetheRedirect.isLoggingEnabled;
+        [LetheRedirect setLoggingEnabled:enabled];
+        [self zs_showSyslogToastWithText:enabled ? @"Lethe logging on, restart to capture startup" : @"Lethe logging off"];
     } else if ([name isEqualToString:@"/keepalive"]) {
         [self toggleKeepAliveTapped];
         [self zs_showSyslogToastWithText:self.keepAliveEnabled ? @"Keep Alive enabled" : @"Keep Alive disabled"];
