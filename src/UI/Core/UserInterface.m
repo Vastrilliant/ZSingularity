@@ -1925,12 +1925,6 @@ static const CGFloat kZSSyslogConsoleHeight = 180;
     [self.stack addArrangedSubview:titleBlock];
     [self.stack setCustomSpacing:kSectionSpacing afterView:titleBlock];
 
-    if (LetheRedirect.isModeActive) {
-        UIView *letheCard = [self zs_makeLetheSettingsCard];
-        [self.stack addArrangedSubview:letheCard];
-        [self.stack setCustomSpacing:kSectionSpacing afterView:letheCard];
-    }
-
     self.updateStatusDot = objc_getAssociatedObject(titleBlock, @"zs_update_dot");
     self.updateStatusLabel = objc_getAssociatedObject(titleBlock, @"zs_update_label");
     UITapGestureRecognizer *updateStatusTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(updateStatusLabelTapped:)];
@@ -1948,6 +1942,13 @@ static const CGFloat kZSSyslogConsoleHeight = 180;
     self.pendingCollapsedStates = zs_load_collapsed_section_states();
     self.pendingSectionBuilders = [NSMutableArray array];
     self.pendingExperimentalSectionBuilders = [NSMutableArray array];
+
+    if (LetheRedirect.isModeActive) {
+        [self.pendingSectionBuilders addObject:^{
+        zs_add_section_header(self.stack, @"Lethe", self);
+        [self.stack addArrangedSubview:[self zs_makeLetheSettingsCard]];
+        }];
+    }
 
     [self.pendingSectionBuilders addObject:^{
     zs_add_section_header_with_docs(self.stack, @"Display", self, @selector(docsInfoTapped:));

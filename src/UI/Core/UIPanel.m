@@ -515,6 +515,7 @@ NSDictionary *zs_load_collapsed_section_states(void) {
 
 static NSArray<NSArray<NSString *> *> *zs_section_index_entries(void) {
     return @[
+        @[@"Lethe", @"LE"],
         @[@"Display", @"DI"],
         @[@"Rendering", @"RE"],
         @[@"Anti-Aliasing", @"AA"],
@@ -545,6 +546,7 @@ static NSArray<NSArray<NSString *> *> *zs_section_index_entries(void) {
     for (NSArray<NSString *> *entry in zs_section_index_entries()) {
         NSString *name = entry[0];
         if ([name isEqualToString:@"Developer"] && !zs_developer_settings_enabled()) continue;
+        if ([name isEqualToString:@"Lethe"] && !LetheRedirect.isModeActive) continue;
 
         UIView *header = [self zs_headerRowForSectionTitle:name];
         BOOL collapsed = header

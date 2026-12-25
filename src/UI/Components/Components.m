@@ -1,6 +1,7 @@
 #import "UIInternal.h"
 #import "EmbeddedFont.h"
 #import "EmbeddedSignature.h"
+#import "EmbeddedLethe.h"
 
 #pragma mark - Miscellaneous UI
 
@@ -3328,8 +3329,125 @@ NSAttributedString *zs_make_title_string(CGFloat restSize, CGFloat emphasizedSiz
     return title;
 }
 
+static const CGFloat kZSLetheLockupTitleWidth = 117;
+static const CGFloat kZSLetheLockupCapHeight = 10;
+static const CGFloat kZSLetheLockupRoseSize = 22;
+static const CGFloat kZSLetheLockupCrossSize = 12;
+
+static NSAttributedString *zs_make_lethe_title_string(void) {
+    NSAttributedString *full = zs_make_title_string(33.75, 45);
+    CGFloat width = ceil(full.size.width);
+    if (width <= kZSLetheLockupTitleWidth) return full;
+
+    CGFloat scale = kZSLetheLockupTitleWidth / width;
+    NSMutableAttributedString *title = [full mutableCopy];
+    [full enumerateAttributesInRange:NSMakeRange(0, full.length)
+                             options:0
+                          usingBlock:^(NSDictionary<NSAttributedStringKey, id> *attributes, NSRange range, BOOL *stop) {
+        NSMutableDictionary *scaled = [attributes mutableCopy];
+        UIFont *font = attributes[NSFontAttributeName];
+        scaled[NSFontAttributeName] = [font fontWithSize:font.pointSize * scale];
+        for (NSAttributedStringKey key in @[NSKernAttributeName, NSBaselineOffsetAttributeName]) {
+            NSNumber *value = attributes[key];
+            if (value) scaled[key] = @(value.doubleValue * scale);
+        }
+        NSShadow *shadow = [attributes[NSShadowAttributeName] copy];
+        if (shadow) {
+            shadow.shadowBlurRadius *= scale;
+            shadow.shadowOffset = CGSizeMake(shadow.shadowOffset.width * scale, shadow.shadowOffset.height * scale);
+            scaled[NSShadowAttributeName] = shadow;
+        }
+        [title setAttributes:scaled range:range];
+    }];
+    return title;
+}
+
+static UIBezierPath *zs_lethe_wordmark_path(CGFloat capHeight) {
+    UIBezierPath *path = [UIBezierPath bezierPath];
+    const float *v = kZSLetheWordmarkPath;
+    const float *end = v + sizeof(kZSLetheWordmarkPath) / sizeof(float);
+    CGPoint (^point)(const float *) = ^CGPoint(const float *p) {
+        return CGPointMake(p[0] * capHeight, (p[1] + 1) * capHeight);
+    };
+    while (v < end) {
+        switch ((int)*v++) {
+            case 0: [path moveToPoint:point(v)]; v += 2; break;
+            case 1: [path addLineToPoint:point(v)]; v += 2; break;
+            case 2: [path addCurveToPoint:point(v + 4) controlPoint1:point(v) controlPoint2:point(v + 2)]; v += 6; break;
+            case 3: [path addQuadCurveToPoint:point(v + 2) controlPoint:point(v)]; v += 4; break;
+            default: [path closePath]; break;
+        }
+    }
+    return path;
+}
+
+static UIView *zs_make_lethe_shape_view(UIBezierPath *path, CGSize size, UIColor *fill, UIColor *stroke) {
+    UIView *view = [[UIView alloc] init];
+    view.translatesAutoresizingMaskIntoConstraints = NO;
+    view.userInteractionEnabled = NO;
+    CAShapeLayer *layer = [CAShapeLayer layer];
+    layer.path = path.CGPath;
+    layer.fillColor = fill.CGColor;
+    layer.strokeColor = stroke.CGColor;
+    layer.lineWidth = 0.75;
+    layer.lineCap = kCALineCapRound;
+    [view.layer addSublayer:layer];
+    [view.widthAnchor constraintEqualToConstant:size.width].active = YES;
+    [view.heightAnchor constraintEqualToConstant:size.height].active = YES;
+    return view;
+}
+
+static UILayoutGuide *zs_add_lethe_lockup(UIView *container, UILabel *headerLabel) {
+    CGFloat crossSize = kZSLetheLockupCrossSize;
+    UIBezierPath *crossPath = [UIBezierPath bezierPath];
+    [crossPath moveToPoint:CGPointZero];
+    [crossPath addLineToPoint:CGPointMake(crossSize, crossSize)];
+    [crossPath moveToPoint:CGPointMake(crossSize, 0)];
+    [crossPath addLineToPoint:CGPointMake(0, crossSize)];
+    UIView *cross = zs_make_lethe_shape_view(crossPath, CGSizeMake(crossSize, crossSize),
+                                             UIColor.clearColor, UIColor.whiteColor);
+
+    NSData *roseData = [NSData dataWithBytes:kZSLetheRosePNG length:sizeof(kZSLetheRosePNG)];
+    UIImageView *rose = [[UIImageView alloc] initWithImage:[UIImage imageWithData:roseData]];
+    rose.translatesAutoresizingMaskIntoConstraints = NO;
+    rose.contentMode = UIViewContentModeScaleAspectFit;
+
+    CGFloat capHeight = kZSLetheLockupCapHeight;
+    UIView *wordmark = zs_make_lethe_shape_view(zs_lethe_wordmark_path(capHeight),
+                                                CGSizeMake(capHeight * kZSLetheWordmarkAspect, capHeight),
+                                                [UIColor colorWithRed:0.906 green:0.910 blue:0.898 alpha:1],
+                                                UIColor.clearColor);
+    wordmark.isAccessibilityElement = YES;
+    wordmark.accessibilityLabel = @"Lethe";
+
+    [container addSubview:cross];
+    [container addSubview:rose];
+    [container addSubview:wordmark];
+
+    UILayoutGuide *lockup = [[UILayoutGuide alloc] init];
+    [container addLayoutGuide:lockup];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [lockup.leadingAnchor constraintEqualToAnchor:headerLabel.leadingAnchor],
+        [lockup.trailingAnchor constraintEqualToAnchor:wordmark.trailingAnchor],
+        [lockup.centerXAnchor constraintEqualToAnchor:container.centerXAnchor constant:kZSSectionIndexReservedWidth / 2],
+
+        [cross.leadingAnchor constraintEqualToAnchor:headerLabel.trailingAnchor constant:6],
+        [cross.centerYAnchor constraintEqualToAnchor:headerLabel.centerYAnchor],
+
+        [rose.leadingAnchor constraintEqualToAnchor:cross.trailingAnchor constant:6],
+        [rose.centerYAnchor constraintEqualToAnchor:headerLabel.centerYAnchor],
+        [rose.widthAnchor constraintEqualToConstant:kZSLetheLockupRoseSize],
+        [rose.heightAnchor constraintEqualToConstant:kZSLetheLockupRoseSize],
+
+        [wordmark.leadingAnchor constraintEqualToAnchor:rose.trailingAnchor constant:6],
+        [wordmark.centerYAnchor constraintEqualToAnchor:headerLabel.centerYAnchor],
+    ]];
+    return lockup;
+}
+
 static void zs_style_title_header_label(UILabel *label) {
-    label.attributedText = zs_make_title_string(33.75, 45);
+    label.attributedText = LetheRedirect.isModeActive ? zs_make_lethe_title_string() : zs_make_title_string(33.75, 45);
 
     if (zs_custom_logo_active()) {
         zs_remove_gif_text_tint(label);
@@ -3500,15 +3618,19 @@ UIView *zs_make_title_block(void) {
     objc_setAssociatedObject(container, @"zs_update_dot", updateDot, OBJC_ASSOCIATION_RETAIN);
     objc_setAssociatedObject(container, @"zs_update_label", updateLabel, OBJC_ASSOCIATION_RETAIN);
 
+    BOOL lethe = LetheRedirect.isModeActive;
+    UILayoutGuide *lockup = lethe ? zs_add_lethe_lockup(container, headerLabel) : nil;
+    NSLayoutXAxisAnchor *logoTrailingAnchor = lethe ? lockup.trailingAnchor : headerLabel.trailingAnchor;
+    CGFloat logoChevronWidth = lethe ? 22 : 28;
+    CGFloat logoChevronSpacing = lethe ? 0 : 2;
+
     [NSLayoutConstraint activateConstraints:@[
         [headerLabel.topAnchor constraintEqualToAnchor:container.topAnchor],
-        [headerLabel.leadingAnchor constraintEqualToAnchor:container.leadingAnchor],
-        [headerLabel.trailingAnchor constraintLessThanOrEqualToAnchor:logoChevron.leadingAnchor constant:-2],
 
-        [logoChevron.widthAnchor constraintEqualToConstant:28],
+        [logoChevron.widthAnchor constraintEqualToConstant:logoChevronWidth],
         [logoChevron.heightAnchor constraintEqualToConstant:28],
         [logoChevron.centerYAnchor constraintEqualToAnchor:headerLabel.centerYAnchor],
-        [logoChevron.leadingAnchor constraintEqualToAnchor:headerLabel.trailingAnchor constant:2],
+        [logoChevron.leadingAnchor constraintEqualToAnchor:logoTrailingAnchor constant:logoChevronSpacing],
         [logoChevron.trailingAnchor constraintLessThanOrEqualToAnchor:container.trailingAnchor],
 
         [updateLabel.topAnchor constraintEqualToAnchor:headerLabel.bottomAnchor constant:2],
@@ -3525,6 +3647,13 @@ UIView *zs_make_title_block(void) {
         [buildInfoLabel.trailingAnchor constraintLessThanOrEqualToAnchor:container.trailingAnchor],
         [buildInfoLabel.bottomAnchor constraintEqualToAnchor:container.bottomAnchor],
     ]];
+
+    if (!lethe) {
+        [NSLayoutConstraint activateConstraints:@[
+            [headerLabel.leadingAnchor constraintEqualToAnchor:container.leadingAnchor],
+            [headerLabel.trailingAnchor constraintLessThanOrEqualToAnchor:logoChevron.leadingAnchor constant:-2],
+        ]];
+    }
 
     zs_apply_logo_install_state(container, NO);
     return container;
