@@ -1,6 +1,7 @@
 #import "UILethe.h"
 #import "UIInternal.h"
 #import "Lethe.dll.h"
+#import "LetheInterpLoader.h"
 
 static const CGFloat kZSLetheDeleteWidth = 72;
 static const CGFloat kZSLetheDeleteGap = 8;
@@ -128,6 +129,26 @@ static const CGFloat kZSLetheDeleteGap = 8;
     loadCard.layer.borderColor = [zs_accent_green_color() colorWithAlphaComponent:0.2].CGColor;
     [self addArrangedSubview:loadCard];
 
+    ZSRow *dllRow = zs_make_switch_row(@"Load DLL mods", [LetheInterpLoader dllModsEnabled]);
+    zs_add_unavailable_subtext(dllRow, @"Runs mod DLLs from custom_dlls folders or imported .dll files at launch.");
+    [dllRow.toggle addAction:[UIAction actionWithHandler:^(__kindof UIAction *action) {
+        [LetheInterpLoader setDllModsEnabled:((UISwitch *)action.sender).isOn];
+    }] forControlEvents:UIControlEventValueChanged];
+    UIView *dllCard = zs_make_grouped_action_card(@[dllRow]);
+    dllCard.layer.borderWidth = 1;
+    dllCard.layer.borderColor = [zs_accent_green_color() colorWithAlphaComponent:0.2].CGColor;
+    [self addArrangedSubview:dllCard];
+
+    ZSRow *mtRow = zs_make_switch_row(@"Run MTCustomScripts", [LetheInterpLoader mTCustomScriptsEnabled]);
+    zs_add_unavailable_subtext(mtRow, @"Loads MTCustomScripts.dll from mods. Needed by mods that depend on it; takes effect at launch.");
+    [mtRow.toggle addAction:[UIAction actionWithHandler:^(__kindof UIAction *action) {
+        [LetheInterpLoader setMTCustomScriptsEnabled:((UISwitch *)action.sender).isOn];
+    }] forControlEvents:UIControlEventValueChanged];
+    UIView *mtCard = zs_make_grouped_action_card(@[mtRow]);
+    mtCard.layer.borderWidth = 1;
+    mtCard.layer.borderColor = [zs_accent_green_color() colorWithAlphaComponent:0.2].CGColor;
+    [self addArrangedSubview:mtCard];
+
     __weak typeof(self) weakSelf = self;
     _observer = [NSNotificationCenter.defaultCenter addObserverForName:ZSLetheModsDidChangeNotification
                                                                 object:nil
@@ -163,9 +184,12 @@ static const CGFloat kZSLetheDeleteGap = 8;
 - (void)loadTapped {
     UIDocumentPickerViewController *picker = nil;
     if (@available(iOS 14.0, *)) {
-        picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeZIP, UTTypeFolder]];
+        UTType *dllType = [UTType typeWithFilenameExtension:@"dll"];
+        NSMutableArray<UTType *> *types = [NSMutableArray arrayWithObjects:UTTypeZIP, UTTypeFolder, UTTypeData, nil];
+        if (dllType && ![types containsObject:dllType]) [types addObject:dllType];
+        picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:types];
     } else {
-        picker = [[UIDocumentPickerViewController alloc] initWithDocumentTypes:@[@"public.zip-archive", @"public.folder"]
+        picker = [[UIDocumentPickerViewController alloc] initWithDocumentTypes:@[@"public.zip-archive", @"public.folder", @"public.data"]
                                                                         inMode:UIDocumentPickerModeOpen];
     }
     picker.delegate = self;

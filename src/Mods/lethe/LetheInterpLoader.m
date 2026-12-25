@@ -11,7 +11,8 @@ static NSString * const kDllModsEnabledKey = @"ZSDllModsEnabled";
 static NSString * const kMTCustomScriptsEnabledKey = @"ZSMTCustomScriptsEnabled";
 static NSString * const kMTCustomScriptsName = @"MTCustomScripts";
 
-static NSMutableArray<NSValue *> *gVms;
+static ZsilVm *gVm;
+static NSMutableArray<NSValue *> *gAssemblies;
 
 @implementation LetheInterpLoader
 
@@ -131,32 +132,23 @@ static NSMutableArray<NSValue *> *gVms;
     }
 }
 
-+ (void)runMod:(NSDictionary *)mod {
-    NSArray<NSString *> *dllPaths = [self dllPathsInMod:mod];
-    if (!dllPaths.count) return;
-    ZsilVm *vm = zsil_vm_create(NULL);
-    if (!vm) { ZLog(@"[LetheInterp] %@: could not create VM", mod[@"name"]); return; }
-    vm->stepBudget = 200000000ULL;
-    ZsilInstallIl2CppHost(vm);
-    NSMutableArray<NSValue *> *assemblies = [NSMutableArray array];
-    for (NSString *path in dllPaths) {
-        if ([path.lastPathComponent containsString:kMTCustomScriptsName] && ![self mTCustomScriptsEnabled]) {
-            ZLog(@"[LetheInterp] skipping %@ (MTCustomScripts toggle off)", path.lastPathComponent);
-            continue;
-        }
-        ZsilAssembly *assembly = NULL;
-        ZsilStatus status = zsil_vm_load_assembly(vm, path.UTF8String, &assembly);
-        if (status != ZSIL_OK || !assembly) {
-            ZLog(@"[LetheInterp] %@: load failed %d %s", path.lastPathComponent, (int)status, vm->error);
-            continue;
-        }
-        [assemblies addObject:[NSValue valueWithPointer:assembly]];
++ (ZsilVm *)sharedVm {
+    if (gVm) return gVm;
+    gVm = zsil_vm_create(NULL);
+    if (!gVm) return NULL;
+    gVm->stepBudget = 200000000ULL;
+    ZsilInstallIl2CppHost(gVm);
+    gAssemblies = [NSMutableArray array];
+    return gVm;
+}
+
++ (BOOL)hasLoadedAssemblyNamed:(const char *)name {
+    if (!name) return NO;
+    for (NSValue *box in gAssemblies) {
+        const char *loaded = zsil_assembly_name((ZsilAssembly *)box.pointerValue);
+        if (loaded && strcmp(loaded, name) == 0) return YES;
     }
-    for (NSValue *box in assemblies) {
-        [self runEntryPointsInAssembly:(ZsilAssembly *)box.pointerValue vm:vm];
-    }
-    if (!gVms) gVms = [NSMutableArray array];
-    [gVms addObject:[NSValue valueWithPointer:vm]];
+    return NO;
 }
 
 + (void)startDllLoading {
@@ -165,10 +157,35 @@ static NSMutableArray<NSValue *> *gVms;
             ZLog(@"[LetheInterp] DLL mod loading disabled");
             return;
         }
+        ZsilVm *vm = [self sharedVm];
+        if (!vm) {
+            ZLog(@"[LetheInterp] could not create VM");
+            return;
+        }
         for (NSDictionary *mod in [LetheMods mods]) {
             if (![mod[@"enabled"] boolValue]) continue;
-            if (![mod[@"dlls"] unsignedIntegerValue]) continue;
-            [self runMod:mod];
+            for (NSString *path in [self dllPathsInMod:mod]) {
+                if ([path.lastPathComponent containsString:kMTCustomScriptsName] && ![self mTCustomScriptsEnabled]) {
+                    ZLog(@"[LetheInterp] skipping %@ (MTCustomScripts toggle off)", path.lastPathComponent);
+                    continue;
+                }
+                ZsilAssembly *assembly = NULL;
+                ZsilStatus status = zsil_vm_load_assembly(vm, path.UTF8String, &assembly);
+                if (status != ZSIL_OK || !assembly) {
+                    ZLog(@"[LetheInterp] %@: load failed %d %s", path.lastPathComponent, (int)status, vm->error);
+                    continue;
+                }
+                const char *name = zsil_assembly_name(assembly);
+                if (name && [self hasLoadedAssemblyNamed:name]) {
+                    ZLog(@"[LetheInterp] %@: duplicate assembly %s, using the latest copy", path.lastPathComponent, name);
+                }
+                [gAssemblies addObject:[NSValue valueWithPointer:assembly]];
+                ZLog(@"[LetheInterp] loaded %s (%@)", name ? name : "?", mod[@"name"] ?: @"?");
+            }
+        }
+        NSArray<NSValue *> *assemblies = [gAssemblies copy];
+        for (NSValue *box in assemblies) {
+            [self runEntryPointsInAssembly:(ZsilAssembly *)box.pointerValue vm:vm];
         }
     });
 }

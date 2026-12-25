@@ -73,6 +73,18 @@ static BOOL LMValidKind(NSString *kind) {
     return [pattern numberOfMatchesInString:kind options:0 range:NSMakeRange(0, kind.length)] == 1;
 }
 
+static NSInteger LMDllFolderIndex(NSArray<NSString *> *parts) {
+    static NSSet<NSString *> *names;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        names = [NSSet setWithArray:@[@"custom_dlls", @"dlls", @"plugins", @"bepinex"]];
+    });
+    for (NSUInteger i = 0; i < parts.count; i++) {
+        if ([names containsObject:parts[i].lowercaseString]) return (NSInteger)i;
+    }
+    return NSNotFound;
+}
+
 static dispatch_queue_t LMQueue(void) {
     static dispatch_queue_t queue;
     static dispatch_once_t onceToken;
@@ -788,6 +800,47 @@ static void LMChanged(void) {
     return mods;
 }
 
++ (NSArray<NSString *> *)importDllAtURL:(NSURL *)url {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *source = url.path;
+    NSString *fileName = url.lastPathComponent;
+    NSString *name = fileName.stringByDeletingPathExtension;
+    NSFileHandle *handle = [NSFileHandle fileHandleForReadingAtPath:source];
+    NSData *magic = [handle readDataOfLength:2];
+    [handle closeFile];
+    if (magic.length < 2 || memcmp(magic.bytes, "MZ", 2) != 0) {
+        return @[[NSString stringWithFormat:@"%@: not a .NET assembly", fileName]];
+    }
+    NSDictionary *existing = nil;
+    for (NSDictionary *candidate in [self mods]) {
+        if ([candidate[@"name"] isEqualToString:name]) existing = candidate;
+    }
+    NSString *modID = existing[@"id"] ?: NSUUID.UUID.UUIDString;
+    NSString *destination = [LMRoot() stringByAppendingPathComponent:modID];
+    NSString *folder = [destination stringByAppendingPathComponent:kLMStoredDlls];
+    [fm removeItemAtPath:folder error:nil];
+    [fm createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString *target = [folder stringByAppendingPathComponent:fileName];
+    if (![fm copyItemAtPath:source toPath:target error:nil]) {
+        return @[[NSString stringWithFormat:@"%@: could not be saved", name]];
+    }
+    NSMutableDictionary *info = existing ? [existing mutableCopy] : [NSMutableDictionary dictionary];
+    [info removeObjectForKey:@"id"];
+    info[@"name"] = name;
+    info[@"enabled"] = existing[@"enabled"] ?: @YES;
+    info[@"added"] = existing[@"added"] ?: NSDate.date;
+    info[@"kinds"] = existing[@"kinds"] ?: @{};
+    info[@"texts"] = existing[@"texts"] ?: @0;
+    info[@"sprites"] = existing[@"sprites"] ?: @0;
+    info[@"dlls"] = @1;
+    info[@"unsupported"] = existing[@"unsupported"] ?: @[];
+    if (![info writeToFile:LMInfoPath(modID) atomically:YES]) {
+        [fm removeItemAtPath:destination error:nil];
+        return @[[NSString stringWithFormat:@"%@: could not be saved", name]];
+    }
+    return @[[NSString stringWithFormat:@"%@: %@", name, existing ? @"updated" : @"imported"]];
+}
+
 + (NSArray<NSString *> *)importModsAtURL:(NSURL *)url {
     NSFileManager *fm = NSFileManager.defaultManager;
     BOOL accessing = [url startAccessingSecurityScopedResource];
@@ -799,6 +852,12 @@ static void LMChanged(void) {
 
     BOOL isDirectory = NO;
     [fm fileExistsAtPath:source isDirectory:&isDirectory];
+    if (!isDirectory && [source.pathExtension caseInsensitiveCompare:@"dll"] == NSOrderedSame) {
+        NSArray<NSString *> *dllLines = [self importDllAtURL:url];
+        if (accessing) [url stopAccessingSecurityScopedResource];
+        LMChanged();
+        return dllLines;
+    }
     if (!isDirectory) {
         NSError *error = nil;
         if (![LunartiqueModArchive extractAllEntriesOfZipAtURL:url toDirectoryURL:[NSURL fileURLWithPath:temporary isDirectory:YES] error:&error]) {
@@ -818,6 +877,20 @@ static void LMChanged(void) {
 
         NSArray<NSString *> *parts = prefix ? [@[prefix] arrayByAddingObjectsFromArray:relative.pathComponents] : relative.pathComponents;
         if ([parts containsObject:@"__MACOSX"] || [parts.lastObject hasPrefix:@"."]) continue;
+        if ([parts.lastObject.pathExtension caseInsensitiveCompare:@"dll"] == NSOrderedSame) {
+            NSInteger dllIndex = LMDllFolderIndex(parts);
+            NSUInteger rootEnd = dllIndex == NSNotFound ? parts.count - 1 : (NSUInteger)dllIndex;
+            NSString *root = [[parts subarrayWithRange:NSMakeRange(0, rootEnd)] componentsJoinedByString:@"/"];
+            NSMutableDictionary *mod = found[root];
+            if (!mod) {
+                NSString *modName = rootEnd > 0 ? parts[rootEnd - 1] : fallbackName;
+                mod = [@{@"name": modName, @"files": [NSMutableArray array],
+                         @"unsupported": [NSMutableSet set], @"errors": [NSMutableArray array]} mutableCopy];
+                found[root] = mod;
+            }
+            [mod[@"files"] addObject:@{@"folder": kLMStoredDlls, @"kind": kLMStoredDlls, @"path": path}];
+            continue;
+        }
         NSUInteger index = [parts indexOfObjectPassingTest:^BOOL(NSString *part, NSUInteger i, BOOL *stop) {
             return [part hasPrefix:@"custom_"] && i + 1 < parts.count;
         }];
@@ -866,7 +939,7 @@ static void LMChanged(void) {
         else [mod[@"files"] addObject:@{@"folder": folder, @"kind": kind ?: kLMStoredLocale, @"path": path}];
     }
 
-    if (!found.count) [lines addObject:[NSString stringWithFormat:@"%@: no Lethe mod found", url.lastPathComponent]];
+    if (!found.count) [lines addObject:[NSString stringWithFormat:@"%@: no Lethe mod found (expected custom_* folders or .dll files)", url.lastPathComponent]];
 
     for (NSDictionary *mod in found.allValues) {
         NSString *name = mod[@"name"];
