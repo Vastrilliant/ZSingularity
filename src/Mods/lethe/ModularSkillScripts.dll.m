@@ -1,4 +1,4 @@
-#import "LetheScripts.h"
+#import "ModularSkillScripts.dll.h"
 #import "Hook.h"
 #import "IL2CppIntrospection.h"
 #import "ZTweakLog.h"
@@ -34,6 +34,7 @@ typedef struct {
 static NSMutableDictionary<NSString *, NSNumber *> *gData;
 static NSMutableDictionary<NSString *, NSNumber *> *gKeywords;
 static NSMutableSet<NSString *> *gReported;
+static NSMutableArray<NSDictionary *> *gScaled;
 
 static void LSReportOnce(NSString *message) {
     if ([gReported containsObject:message]) return;
@@ -261,6 +262,44 @@ static int32_t LSBuffCount(void *unit, int32_t keyword, BOOL mainOnly, const cha
     return LSInt(LSInvoke(unit, info, args), 0);
 }
 
+static int32_t LSHpValue(void *unit, NSString *mode) {
+    int32_t hp = LSInt(LSCall(unit, "get_Hp", 0, NULL), 0);
+    int32_t maxHp = LSInt(LSCall(unit, "get_MaxHp", 0, NULL), 0);
+    int32_t percent = maxHp > 0 ? (int32_t)floor((float)hp / (float)maxHp * 100.0) : 0;
+    if ([mode isEqualToString:@"%"]) return percent;
+    if ([mode isEqualToString:@"max"]) return maxHp;
+    if ([mode isEqualToString:@"missing"]) return maxHp - hp;
+    if ([mode isEqualToString:@"missing%"]) return 100 - percent;
+    return hp;
+}
+
+static int32_t *LSCoinScale(void *coin) {
+    int32_t offset = [IL2CppBridge fieldOffsetOnClass:[IL2CppBridge classOfInstance:coin] name:"_scale"];
+    return offset >= 0 ? (int32_t *)((uint8_t *)coin + offset) : NULL;
+}
+
+static void LSScale(int32_t amount, NSInteger index, const LSContext *context) {
+    void *skill = LSCall(context->action, "get_Skill", 0, NULL);
+    NSArray<NSValue *> *coins = LSList(LSCall(skill, "get_CoinList", 0, NULL));
+    for (NSUInteger i = 0; i < coins.count; i++) {
+        if (index >= 0 && (NSUInteger)index != i) continue;
+        int32_t *scale = LSCoinScale(coins[i].pointerValue);
+        if (!scale) continue;
+        *scale += amount;
+        [gScaled addObject:@{@"action": [NSValue valueWithPointer:context->action], @"coin": coins[i], @"amount": @(amount)}];
+    }
+}
+
+static void LSRestoreScales(void *action) {
+    for (NSInteger i = (NSInteger)gScaled.count - 1; i >= 0; i--) {
+        NSDictionary *record = gScaled[i];
+        if (action && [record[@"action"] pointerValue] != action) continue;
+        int32_t *scale = LSCoinScale([record[@"coin"] pointerValue]);
+        if (scale) *scale -= [record[@"amount"] intValue];
+        [gScaled removeObjectAtIndex:i];
+    }
+}
+
 static int32_t LSAcquire(NSString *text, const LSContext *context, LSState *state) {
     NSString *name = nil;
     NSArray<NSString *> *args = nil;
@@ -270,7 +309,27 @@ static int32_t LSAcquire(NSString *text, const LSContext *context, LSState *stat
         return 0;
     }
 
-    if ([name isEqualToString:@"getround"]) {
+    if (([name isEqualToString:@"getspeed"] || [name isEqualToString:@"speedcheck"]) && args.count >= 1) {
+        void *unit = LSTarget(args[0], context);
+        return unit ? LSInt(LSCall(unit, "GetIntegerOfOriginSpeed", 0, NULL), 0) : 0;
+    }
+    if ([name isEqualToString:@"hpcheck"] && args.count >= 2) {
+        NSArray<NSValue *> *units = LSTargets(args[0], context);
+        if (!units.count) return -1;
+        int32_t total = 0;
+        for (NSValue *value in units) total += LSHpValue(value.pointerValue, args[1]);
+        return total;
+    }
+    if ([name isEqualToString:@"mpcheck"] && args.count >= 1) {
+        void *unit = LSTarget(args[0], context);
+        return unit ? LSInt(LSCall(unit, "get_Mp", 0, NULL), 0) : -1;
+    }
+    if ([name isEqualToString:@"random"] && args.count >= 2) {
+        int32_t low = LSNumber(args[0], context, state);
+        int32_t high = LSNumber(args[1], context, state);
+        return high >= low ? low + (int32_t)arc4random_uniform((uint32_t)(high - low + 1)) : low;
+    }
+    if ([name isEqualToString:@"getround"] || [name isEqualToString:@"round"]) {
         return LSInt(LSCall(LSSingleton("StageController"), "GetCurrentRound", 0, NULL), 0);
     }
     if ([name isEqualToString:@"getbuff"] && args.count >= 3) {
@@ -398,6 +457,17 @@ static void LSConsequence(NSString *text, const LSContext *context, LSState *sta
         }
         return;
     }
+    if ([name isEqualToString:@"scale"] && args.count >= 1) {
+        if ([@[@"ADD", @"SUB", @"MUL"] containsObject:args[0]]) {
+            LSReportOnce(@"unsupported action: scale operator change");
+            return;
+        }
+        int32_t amount = LSNumber(args[0], context, state);
+        NSInteger index = args.count > 1 ? LSNumber(args[1], context, state) : -1;
+        if (state->stop || !context->action || !amount) return;
+        LSScale(amount, index, context);
+        return;
+    }
     if ([name isEqualToString:@"setdata"] && args.count >= 3) {
         int32_t dataID = LSNumber(args[1], context, state);
         int32_t value = LSNumber(args[2], context, state);
@@ -517,6 +587,7 @@ static void LSDispatch(NSString *timing, LSContext context) {
 #define LS_ORIGINAL(type) ((type)*(void * const *)method)
 
 static void LSStageStart(void *self, int32_t timing, const void *method) {
+    [gScaled removeAllObjects];
     NSString *prefix = [NSString stringWithFormat:@"%p:", self];
     for (NSString *key in gData.allKeys) {
         if ([key hasPrefix:prefix]) [gData removeObjectForKey:key];
@@ -537,11 +608,17 @@ static void LSStartBattle(void *self, int32_t timing, const void *method) {
 static void LSEndBattle(void *self, int32_t timing, const void *method) {
     LS_ORIGINAL(void (*)(void *, int32_t, const void *))(self, timing, method);
     LSDispatch(@"EndBattle", (LSContext){.unit = self, .timing = timing});
+    @autoreleasepool {
+        LSRestoreScales(NULL);
+    }
 }
 
 static void LSEndSkill(void *self, void *action, int32_t timing, const void *method) {
     LS_ORIGINAL(void (*)(void *, void *, int32_t, const void *))(self, action, timing, method);
     LSDispatch(@"EndSkill", (LSContext){.unit = self, .action = action, .timing = timing});
+    @autoreleasepool {
+        LSRestoreScales(action);
+    }
 }
 
 static void LSBeforeAttack(void *self, void *action, int32_t timing, const void *method) {
@@ -599,6 +676,7 @@ void zs_lethe_scripts_install(void) {
         gData = [NSMutableDictionary dictionary];
         gKeywords = [NSMutableDictionary dictionary];
         gReported = [NSMutableSet set];
+        gScaled = [NSMutableArray array];
 
         void *base = LSClass("BattleUnitModel");
         void *(*domainGet)(void) = dlsym(RTLD_DEFAULT, "il2cpp_domain_get");

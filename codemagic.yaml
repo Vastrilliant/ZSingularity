@@ -202,7 +202,7 @@ workflows:
             -Wl,-sectcreate,__DATA,__zstips,src/Resources/tips.json \
             -Wl,-sectcreate,__DATA,__zsastcmetal,Astc.metallib \
             -I. \
-            -Isrc/Core -Isrc/Core/RamBypass -Isrc/UI/Core -Isrc/UI/Sections -Isrc/UI/Components -Isrc/UI/Misc -Isrc/UI/Docs -Isrc/Mods -Isrc/Mods/BundleTools -Isrc/Mods/Transcoder -Isrc/Network -Isrc/Diagnostics -Isrc/Resources -Isrc/Notifications \
+            -Isrc/Core -Isrc/Core/RamBypass -Isrc/UI/Core -Isrc/UI/Sections -Isrc/UI/Components -Isrc/UI/Misc -Isrc/UI/Docs -Isrc/Mods -Isrc/Mods/lethe -Isrc/Mods/BundleTools -Isrc/Mods/Transcoder -Isrc/Network -Isrc/Diagnostics -Isrc/Resources -Isrc/Notifications \
             src/Mods/BundleTools/UnityBundleTools.m \
             src/Mods/BundleTools/AssetExplorer.m \
             src/Core/IL2CppIntrospection.m \
@@ -221,8 +221,8 @@ workflows:
             src/Mods/Mods.m \
             src/Mods/Transcoder/Transcoder.m \
             src/Mods/Transcoder/TexComp.m \
-            src/Mods/LetheMods.m \
-            src/Mods/LetheScripts.m \
+            src/Mods/lethe/Lethe.dll.m \
+            src/Mods/lethe/ModularSkillScripts.dll.m \
             src/Network/LetheAuth.m \
             src/Network/LetheRedirect.m \
             src/Network/PatchManifestNetwork.m \

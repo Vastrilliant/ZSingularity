@@ -1,5 +1,5 @@
-#import "LetheMods.h"
-#import "LetheScripts.h"
+#import "Lethe.dll.h"
+#import "ModularSkillScripts.dll.h"
 #import "Mods.h"
 #import "Hook.h"
 #import "IL2CppIntrospection.h"

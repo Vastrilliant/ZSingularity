@@ -1,6 +1,6 @@
 #import "UILethe.h"
 #import "UIInternal.h"
-#import "LetheMods.h"
+#import "Lethe.dll.h"
 
 static const CGFloat kZSLetheDeleteWidth = 72;
 static const CGFloat kZSLetheDeleteGap = 8;

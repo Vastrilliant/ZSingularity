@@ -1,6 +1,6 @@
 #import "LetheRedirect.h"
 #import "LetheAuth.h"
-#import "LetheMods.h"
+#import "Lethe.dll.h"
 #import "ZTweakLog.h"
 #import "Engine.h"
 #import "Hook.h"
