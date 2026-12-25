@@ -600,6 +600,18 @@ static NSMutableData *LMDecodePNG(NSString *path, int32_t *outWidth, int32_t *ou
     return pixels;
 }
 
+static const void *LMTextureConstructor(void *textureClass) {
+    void *stringClass = [IL2CppBridge classNamed:"String" inNamespace:"System" assemblyContains:"mscorlib"];
+    void *iterator = NULL;
+    const void *method;
+    while ((method = [IL2CppBridge nextMethodOnClass:textureClass iterator:&iterator])) {
+        if (strcmp([IL2CppBridge nameOfMethod:method], ".ctor") || [IL2CppBridge paramCountOfMethod:method] != 8) continue;
+        const void *last = [IL2CppBridge paramTypeForMethod:method index:7];
+        if (last && [IL2CppBridge classFromType:last] == stringClass) return method;
+    }
+    return NULL;
+}
+
 static void *LMCreateSprite(NSString *path) {
     int32_t width = 0, height = 0;
     NSMutableData *pixels = LMDecodePNG(path, &width, &height);
@@ -607,7 +619,7 @@ static void *LMCreateSprite(NSString *path) {
     void *spriteClass = [IL2CppBridge classNamed:"Sprite" inNamespace:"UnityEngine" assemblyContains:"CoreModule"];
     if (!pixels || !textureClass || !spriteClass) return NULL;
 
-    const void *constructor = [IL2CppBridge methodOnClass:textureClass name:".ctor" argCount:8];
+    const void *constructor = LMTextureConstructor(textureClass);
     void *texture = constructor ? [IL2CppBridge newObjectForClass:textureClass] : NULL;
     if (!texture) return NULL;
     int32_t format = 4, mipCount = 1;
