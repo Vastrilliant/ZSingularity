@@ -61,6 +61,29 @@ NS_ASSUME_NONNULL_BEGIN
 
 + (void *)nativeFunctionPointerForMethod:(const void *)method;
 
++ (BOOL)classIsValueType:(void *)klass;
++ (BOOL)classIsEnum:(void *)klass;
++ (BOOL)classIsInterface:(void *)klass;
++ (uint32_t)valueSizeOfClass:(void *)klass;
++ (void *)parentOfClass:(void *)klass;
++ (BOOL)class:(void *)source isAssignableTo:(void *)target;
++ (void *)inflateGenericClass:(void *)genericDef withClasses:(void * _Nullable * _Nullable)classes count:(int)count;
++ (void *)arrayClassForElement:(void *)elem rank:(int)rank;
++ (void *)newArrayForClass:(void *)arrayClass length:(uint32_t)length;
++ (uint32_t)lengthOfArray:(void *)array;
++ (void *)elementAddressOfArray:(void *)array index:(uint32_t)index elementSize:(uint32_t)size;
++ (void *)elementClassOfArrayClass:(void *)arrayClass;
++ (const void *)typeOfField:(void *)field;
++ (int32_t)offsetOfField:(void *)field;
++ (uint32_t)lengthOfIl2CppString:(void *)str;
++ (const uint16_t *)stringCharsOfIl2CppString:(void *)str;
++ (const char *)nameOfClass:(void *)klass;
++ (const void *)returnTypeForMethod:(const void *)method;
++ (int32_t)typeEnumOfType:(const void *)type;
++ (void *)unboxObject:(void *)obj;
++ (void *)boxValue:(void *)data forClass:(void *)klass;
++ (void *)il2CppStringFromUTF16:(const uint16_t *)chars length:(uint32_t)length;
+
 @end
 
 typedef NS_ENUM(NSInteger, ZSFieldKind) {

@@ -2,6 +2,7 @@
 #import "DumpTypeRegistry.h"
 #import "ZTweakLog.h"
 #import <dlfcn.h>
+#import <stdlib.h>
 #import <string.h>
 
 #pragma mark - IL2CppBridge
@@ -37,6 +38,34 @@ typedef void *(*il2cpp_string_new_fn)(const char *str);
 typedef const void *(*il2cpp_class_get_methods_fn)(void *klass, void **iter);
 typedef const char *(*il2cpp_method_get_name_fn)(const void *method);
 typedef uint32_t (*il2cpp_method_get_param_count_fn)(const void *method);
+typedef int32_t (*il2cpp_class_is_valuetype_fn)(void *klass);
+typedef int32_t (*il2cpp_class_is_enum_fn)(void *klass);
+typedef int32_t (*il2cpp_class_is_interface_fn)(void *klass);
+typedef int32_t (*il2cpp_class_value_size_fn)(void *klass, uint32_t *align);
+typedef void *(*il2cpp_class_get_parent_fn)(void *klass);
+typedef int32_t (*il2cpp_class_is_assignable_from_fn)(void *target, void *source);
+typedef void *(*il2cpp_class_inflate_generic_class_fn)(void *genericClass, void *context);
+typedef void *(*il2cpp_array_class_get_fn)(void *elementClass, uint32_t rank);
+typedef const void *(*il2cpp_method_get_return_type_fn)(const void *method);
+typedef void *(*il2cpp_object_unbox_fn)(void *obj);
+typedef void *(*il2cpp_value_box_fn)(void *klass, void *data);
+typedef void *(*il2cpp_string_new_utf16_fn)(const uint16_t *chars, int32_t length);
+typedef void *(*il2cpp_array_new_specific_fn)(void *arrayClass, uintptr_t length);
+typedef uint32_t (*il2cpp_array_length_fn)(void *array);
+typedef void *(*il2cpp_array_addr_with_size_fn)(void *array, int32_t size, uintptr_t index);
+typedef void *(*il2cpp_class_get_element_class_fn)(void *klass);
+typedef const char *(*il2cpp_class_get_name_fn)(void *klass);
+typedef void *(*il2cpp_class_from_system_type_fn)(void *type);
+
+typedef struct {
+    uint32_t type_argc;
+    const void **type_argv;
+} ZsilGenericInst;
+
+typedef struct {
+    const ZsilGenericInst *class_inst;
+    const ZsilGenericInst *method_inst;
+} ZsilGenericContext;
 
 static il2cpp_domain_get_fn p_domain_get;
 static il2cpp_domain_get_assemblies_fn p_domain_get_assemblies;
@@ -68,9 +97,31 @@ static il2cpp_string_new_fn p_string_new;
 static il2cpp_class_get_methods_fn p_class_get_methods;
 static il2cpp_method_get_name_fn p_method_get_name;
 static il2cpp_method_get_param_count_fn p_method_get_param_count;
+static il2cpp_class_is_valuetype_fn p_class_is_valuetype;
+static il2cpp_class_is_enum_fn p_class_is_enum;
+static il2cpp_class_is_interface_fn p_class_is_interface;
+static il2cpp_class_value_size_fn p_class_value_size;
+static il2cpp_class_get_parent_fn p_class_get_parent;
+static il2cpp_class_is_assignable_from_fn p_class_is_assignable_from;
+static il2cpp_class_inflate_generic_class_fn p_class_inflate_generic_class;
+static il2cpp_array_class_get_fn p_array_class_get;
+static il2cpp_method_get_return_type_fn p_method_get_return_type;
+static il2cpp_object_unbox_fn p_object_unbox;
+static il2cpp_value_box_fn p_value_box;
+static il2cpp_string_new_utf16_fn p_string_new_utf16;
+static il2cpp_array_new_specific_fn p_array_new_specific;
+static il2cpp_array_length_fn p_array_length;
+static il2cpp_array_addr_with_size_fn p_array_addr_with_size;
+static il2cpp_class_get_element_class_fn p_class_get_element_class;
+static il2cpp_class_get_name_fn p_class_get_name;
+static il2cpp_class_from_system_type_fn p_class_from_system_type;
 
 static BOOL g_resolved = NO;
 static BOOL g_resolveOk = NO;
+
+@interface IL2CppBridge ()
++ (void *)inflateGenericClassByReflection:(void *)genericDef typeArgs:(const void **)types count:(int)count;
+@end
 
 @implementation IL2CppBridge
 
@@ -109,6 +160,25 @@ static BOOL g_resolveOk = NO;
     p_field_get_value = (il2cpp_field_get_value_fn)dlsym(RTLD_DEFAULT, "il2cpp_field_get_value");
     p_field_set_value = (il2cpp_field_set_value_fn)dlsym(RTLD_DEFAULT, "il2cpp_field_set_value");
     p_field_static_set_value = (il2cpp_field_static_set_value_fn)dlsym(RTLD_DEFAULT, "il2cpp_field_static_set_value");
+
+    p_class_is_valuetype = (il2cpp_class_is_valuetype_fn)dlsym(RTLD_DEFAULT, "il2cpp_class_is_valuetype");
+    p_class_is_enum = (il2cpp_class_is_enum_fn)dlsym(RTLD_DEFAULT, "il2cpp_class_is_enum");
+    p_class_is_interface = (il2cpp_class_is_interface_fn)dlsym(RTLD_DEFAULT, "il2cpp_class_is_interface");
+    p_class_value_size = (il2cpp_class_value_size_fn)dlsym(RTLD_DEFAULT, "il2cpp_class_value_size");
+    p_class_get_parent = (il2cpp_class_get_parent_fn)dlsym(RTLD_DEFAULT, "il2cpp_class_get_parent");
+    p_class_is_assignable_from = (il2cpp_class_is_assignable_from_fn)dlsym(RTLD_DEFAULT, "il2cpp_class_is_assignable_from");
+    p_class_inflate_generic_class = (il2cpp_class_inflate_generic_class_fn)dlsym(RTLD_DEFAULT, "il2cpp_class_inflate_generic_class");
+    p_array_class_get = (il2cpp_array_class_get_fn)dlsym(RTLD_DEFAULT, "il2cpp_array_class_get");
+    p_method_get_return_type = (il2cpp_method_get_return_type_fn)dlsym(RTLD_DEFAULT, "il2cpp_method_get_return_type");
+    p_object_unbox = (il2cpp_object_unbox_fn)dlsym(RTLD_DEFAULT, "il2cpp_object_unbox");
+    p_value_box = (il2cpp_value_box_fn)dlsym(RTLD_DEFAULT, "il2cpp_value_box");
+    p_string_new_utf16 = (il2cpp_string_new_utf16_fn)dlsym(RTLD_DEFAULT, "il2cpp_string_new_utf16");
+    p_array_new_specific = (il2cpp_array_new_specific_fn)dlsym(RTLD_DEFAULT, "il2cpp_array_new_specific");
+    p_array_length = (il2cpp_array_length_fn)dlsym(RTLD_DEFAULT, "il2cpp_array_length");
+    p_array_addr_with_size = (il2cpp_array_addr_with_size_fn)dlsym(RTLD_DEFAULT, "il2cpp_array_addr_with_size");
+    p_class_get_element_class = (il2cpp_class_get_element_class_fn)dlsym(RTLD_DEFAULT, "il2cpp_class_get_element_class");
+    p_class_get_name = (il2cpp_class_get_name_fn)dlsym(RTLD_DEFAULT, "il2cpp_class_get_name");
+    p_class_from_system_type = (il2cpp_class_from_system_type_fn)dlsym(RTLD_DEFAULT, "il2cpp_class_from_system_type");
 
     g_resolveOk = p_domain_get && p_domain_get_assemblies && p_assembly_get_image && p_image_get_name &&
                   p_class_from_name && p_class_get_method_from_name && p_runtime_invoke &&
@@ -275,6 +345,171 @@ static BOOL g_resolveOk = NO;
 + (void *)nativeFunctionPointerForMethod:(const void *)method {
     if (!method) return NULL;
     return *(void **)method;
+}
+
++ (BOOL)classIsValueType:(void *)klass {
+    if (!klass || !p_class_is_valuetype) return NO;
+    return p_class_is_valuetype(klass) != 0;
+}
+
++ (BOOL)classIsEnum:(void *)klass {
+    if (!klass || !p_class_is_enum) return NO;
+    return p_class_is_enum(klass) != 0;
+}
+
++ (BOOL)classIsInterface:(void *)klass {
+    if (!klass || !p_class_is_interface) return NO;
+    return p_class_is_interface(klass) != 0;
+}
+
++ (uint32_t)valueSizeOfClass:(void *)klass {
+    if (!klass || !p_class_value_size) return 0;
+    uint32_t align = 0;
+    return (uint32_t)p_class_value_size(klass, &align);
+}
+
++ (void *)parentOfClass:(void *)klass {
+    if (!klass || !p_class_get_parent) return NULL;
+    return p_class_get_parent(klass);
+}
+
++ (BOOL)class:(void *)source isAssignableTo:(void *)target {
+    if (!source || !target || !p_class_is_assignable_from) return NO;
+    return p_class_is_assignable_from(target, source) != 0;
+}
+
++ (void *)inflateGenericClass:(void *)genericDef withClasses:(void **)classes count:(int)count {
+    if (!genericDef || count < 0) return NULL;
+    if (count == 0) return genericDef;
+    if (!classes || !p_class_get_type) return NULL;
+    const void **types = (const void **)calloc((size_t)count, sizeof(void *));
+    if (!types) return NULL;
+    for (int i = 0; i < count; i++) {
+        if (!classes[i]) { free(types); return NULL; }
+        types[i] = p_class_get_type(classes[i]);
+        if (!types[i]) { free(types); return NULL; }
+    }
+    void *result = NULL;
+    if (p_class_inflate_generic_class) {
+        ZsilGenericInst inst = { (uint32_t)count, types };
+        ZsilGenericContext ctx = { &inst, NULL };
+        result = p_class_inflate_generic_class(genericDef, &ctx);
+    }
+    if (!result) result = [self inflateGenericClassByReflection:genericDef typeArgs:types count:count];
+    free(types);
+    return result;
+}
+
++ (void *)inflateGenericClassByReflection:(void *)genericDef typeArgs:(const void **)types count:(int)count {
+    if (!genericDef || !types || count <= 0) return NULL;
+    if (!p_type_get_object || !p_class_get_type || !p_class_from_system_type) return NULL;
+    if (!p_object_get_class || !p_class_get_method_from_name || !p_runtime_invoke) return NULL;
+    const void *defType = p_class_get_type(genericDef);
+    void *defTypeObj = defType ? p_type_get_object(defType) : NULL;
+    if (!defTypeObj) return NULL;
+    void *typeObjCls = p_object_get_class(defTypeObj);
+    if (!typeObjCls) return NULL;
+    const void *makeGeneric = p_class_get_method_from_name(typeObjCls, "MakeGenericType", 1);
+    if (!makeGeneric) return NULL;
+    void *typeClass = typeObjCls;
+    for (int depth = 0; typeClass && depth < 16; depth++) {
+        const char *nm = p_class_get_name ? p_class_get_name(typeClass) : NULL;
+        if (nm && strcmp(nm, "Type") == 0) break;
+        typeClass = p_class_get_parent ? p_class_get_parent(typeClass) : NULL;
+    }
+    if (!typeClass) return NULL;
+    void *arrCls = p_array_class_get ? p_array_class_get(typeClass, 1) : NULL;
+    if (!arrCls || !p_array_new_specific || !p_array_addr_with_size) return NULL;
+    void *arr = p_array_new_specific(arrCls, (uintptr_t)count);
+    if (!arr) return NULL;
+    for (int i = 0; i < count; i++) {
+        void *argObj = p_type_get_object(types[i]);
+        if (!argObj) return NULL;
+        void *slot = p_array_addr_with_size(arr, (int32_t)sizeof(void *), (uintptr_t)i);
+        if (!slot) return NULL;
+        memcpy(slot, &argObj, sizeof(void *));
+    }
+    void *invokeArgs[1] = { arr };
+    void *exc = NULL;
+    void *newTypeObj = p_runtime_invoke(makeGeneric, defTypeObj, invokeArgs, &exc);
+    if (exc || !newTypeObj) return NULL;
+    return p_class_from_system_type(newTypeObj);
+}
+
++ (void *)arrayClassForElement:(void *)elem rank:(int)rank {
+    if (!elem || rank <= 0 || !p_array_class_get) return NULL;
+    return p_array_class_get(elem, (uint32_t)rank);
+}
+
++ (const void *)returnTypeForMethod:(const void *)method {
+    if (!method || !p_method_get_return_type) return NULL;
+    return p_method_get_return_type(method);
+}
+
++ (int32_t)typeEnumOfType:(const void *)type {
+    if (!type || !p_type_get_type) return -1;
+    return p_type_get_type(type);
+}
+
++ (void *)unboxObject:(void *)obj {
+    if (!obj || !p_object_unbox) return NULL;
+    return p_object_unbox(obj);
+}
+
++ (void *)boxValue:(void *)data forClass:(void *)klass {
+    if (!data || !klass || !p_value_box) return NULL;
+    return p_value_box(klass, data);
+}
+
++ (void *)il2CppStringFromUTF16:(const uint16_t *)chars length:(uint32_t)length {
+    if (!p_string_new_utf16) return NULL;
+    if (length > 0 && !chars) return NULL;
+    return p_string_new_utf16(chars, (int32_t)length);
+}
+
++ (void *)newArrayForClass:(void *)arrayClass length:(uint32_t)length {
+    if (!arrayClass || !p_array_new_specific) return NULL;
+    return p_array_new_specific(arrayClass, (uintptr_t)length);
+}
+
++ (uint32_t)lengthOfArray:(void *)array {
+    if (!array || !p_array_length) return 0;
+    return p_array_length(array);
+}
+
++ (void *)elementAddressOfArray:(void *)array index:(uint32_t)index elementSize:(uint32_t)size {
+    if (!array || !p_array_addr_with_size || size == 0) return NULL;
+    return p_array_addr_with_size(array, (int32_t)size, (uintptr_t)index);
+}
+
++ (void *)elementClassOfArrayClass:(void *)arrayClass {
+    if (!arrayClass || !p_class_get_element_class) return NULL;
+    return p_class_get_element_class(arrayClass);
+}
+
++ (const void *)typeOfField:(void *)field {
+    if (!field || !p_field_get_type) return NULL;
+    return p_field_get_type(field);
+}
+
++ (int32_t)offsetOfField:(void *)field {
+    if (!field || !p_field_get_offset) return -1;
+    return p_field_get_offset(field);
+}
+
++ (uint32_t)lengthOfIl2CppString:(void *)str {
+    if (!str || !p_string_length) return 0;
+    return (uint32_t)p_string_length(str);
+}
+
++ (const uint16_t *)stringCharsOfIl2CppString:(void *)str {
+    if (!str || !p_string_chars) return NULL;
+    return p_string_chars(str);
+}
+
++ (const char *)nameOfClass:(void *)klass {
+    if (!klass || !p_class_get_name) return NULL;
+    return p_class_get_name(klass);
 }
 
 + (void *)fieldNamed:(const char *)fieldName onClass:(void *)klass {

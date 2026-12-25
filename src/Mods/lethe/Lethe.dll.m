@@ -1,4 +1,5 @@
 #import "Lethe.dll.h"
+#import "LetheInterpLoader.h"
 #import "ModularSkillScripts.dll.h"
 #import "Mods.h"
 #import "Hook.h"
@@ -18,6 +19,8 @@ static NSString * const kLMLocaleFolder = @"custom_limbus_locale";
 static NSString * const kLMStoredLocale = @"_locale";
 static NSString * const kLMSpriteFolder = @"custom_sprites";
 static NSString * const kLMStoredSprites = @"_sprites";
+static NSString * const kLMDllFolder = @"custom_dlls";
+static NSString * const kLMStoredDlls = @"dlls";
 static const NSTimeInterval kLMUploadTimeout = 10;
 
 static NSUInteger gGeneration = 1;
@@ -840,6 +843,15 @@ static void LMChanged(void) {
             }
             continue;
         }
+        if ([parts[index] isEqualToString:kLMDllFolder]) {
+            NSString *file = parts.lastObject;
+            if (index + 2 == parts.count && [file.pathExtension caseInsensitiveCompare:@"dll"] == NSOrderedSame) {
+                [mod[@"files"] addObject:@{@"folder": kLMStoredDlls, @"kind": kLMStoredDlls, @"path": path}];
+            } else {
+                [mod[@"unsupported"] addObject:@"custom_dlls entries other than .dll files"];
+            }
+            continue;
+        }
         if ((!kind || !LMValidKind(kind)) && !isText) {
             [mod[@"unsupported"] addObject:kind ?: parts[index]];
             continue;
@@ -883,7 +895,7 @@ static void LMChanged(void) {
             NSString *folder = [destination stringByAppendingPathComponent:file[@"folder"]];
             [fm createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:nil];
             NSUInteger number = kinds[kind].unsignedIntegerValue;
-            NSString *stored = [kind isEqualToString:kLMStoredSprites]
+            NSString *stored = ([kind isEqualToString:kLMStoredSprites] || [kind isEqualToString:kLMStoredDlls])
                 ? [file[@"path"] lastPathComponent]
                 : [NSString stringWithFormat:@"%lu-%@", (unsigned long)number, [file[@"path"] lastPathComponent]];
             NSString *target = [folder stringByAppendingPathComponent:stored];
@@ -894,6 +906,8 @@ static void LMChanged(void) {
         [kinds removeObjectForKey:kLMStoredLocale];
         NSNumber *sprites = kinds[kLMStoredSprites] ?: @0;
         [kinds removeObjectForKey:kLMStoredSprites];
+        NSNumber *dlls = kinds[kLMStoredDlls] ?: @0;
+        [kinds removeObjectForKey:kLMStoredDlls];
 
         NSDictionary *info = @{@"name": name,
                                @"enabled": existing[@"enabled"] ?: @YES,
@@ -901,6 +915,7 @@ static void LMChanged(void) {
                                @"kinds": kinds,
                                @"texts": texts,
                                @"sprites": sprites,
+                               @"dlls": dlls,
                                @"unsupported": [mod[@"unsupported"] allObjects]};
         if (!copied || ![info writeToFile:LMInfoPath(modID) atomically:YES]) {
             [fm removeItemAtPath:destination error:nil];
@@ -969,6 +984,13 @@ static void LMChanged(void) {
         [lines addObject:[NSString stringWithFormat:@"Skill icons (%lu file%@)", (unsigned long)sprites, sprites == 1 ? @"" : @"s"]];
         if (!gSpriteHooked) [lines addObject:@"Run /patchbinary and relaunch to show skill icons"];
     }
+    NSUInteger dlls = [mod[@"dlls"] unsignedIntegerValue];
+    if (dlls) {
+        [lines addObject:[NSString stringWithFormat:@"DLL mods (%lu file%@)", (unsigned long)dlls, dlls == 1 ? @"" : @"s"]];
+        if ([mod[@"enabled"] boolValue]) {
+            [lines addObject:[LetheInterpLoader dllModsEnabled] ? @"Loaded at launch by the interpreter" : @"Disabled in settings"];
+        }
+    }
     if ([mod[@"unsupported"] count]) {
         [lines addObject:[NSString stringWithFormat:@"Not loaded: %@", [mod[@"unsupported"] componentsJoinedByString:@", "]]];
     }
@@ -981,6 +1003,7 @@ static void LMChanged(void) {
         zs_on_unity_ready(^{
             LMHookStaticData();
             zs_lethe_scripts_install();
+            [LetheInterpLoader startDllLoading];
             dispatch_async(dispatch_get_main_queue(), ^{
                 LMStartTextWatch();
                 LMInstallSpriteHooks();
