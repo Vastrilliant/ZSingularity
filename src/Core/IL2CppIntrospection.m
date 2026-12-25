@@ -490,8 +490,8 @@ static BOOL g_resolveOk = NO;
     if (!klass || !name) return NULL;
     for (void *current = klass; current; current = p_class_get_parent ? p_class_get_parent(current) : NULL) {
         if (count == 0 && p_class_get_method_from_name) {
-            void *direct = p_class_get_method_from_name(current, name, 0);
-            if (direct) return direct;
+            const void *direct = p_class_get_method_from_name(current, name, 0);
+            if (direct) return (void *)direct;
         }
         void *iter = NULL;
         const void *method;
