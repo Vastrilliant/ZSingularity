@@ -91,7 +91,7 @@ BOOL zs_hook_il2cpp_virtual(void *klass, const void *method, void *replacement, 
     if (!implementation) return NO;
 
     BOOL patched = NO;
-    for (size_t offset = 0; offset < 0x1000; offset += sizeof(void *)) {
+    for (size_t offset = 0; offset < 0x3000; offset += sizeof(void *)) {
         uintptr_t pair[2] = {0, 0};
         vm_size_t read = 0;
         kern_return_t kr = vm_read_overwrite(mach_task_self(), (vm_address_t)klass + offset, sizeof(pair), (vm_address_t)pair, &read);
