@@ -1,0 +1,295 @@
+workflows:
+  nightly:
+    name: Build Nightly release
+    instance_type: mac_mini_m2
+    max_build_duration: 120
+
+    environment:
+      xcode: latest
+      vars:
+        LZ4_REF: "v1.10.0"
+        ASTCENC_REF: "4.8.0"
+      groups:
+        - github_release
+
+    triggering:
+      events:
+        - push
+      branch_patterns:
+        - pattern: "*"
+          include: true
+          source: true
+
+    cache:
+      cache_paths:
+        - lz4.h
+        - lz4.c
+        - lz4hc.h
+        - lz4hc.c
+        - lz4-checksums.txt
+        - .lz4-ref
+        - astcenc
+
+    scripts:
+      - name: Select Xcode and inspect SDK
+        script: |
+          set -euo pipefail
+          sudo xcode-select -s /Applications/Xcode.app
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+
+      - name: Fetch or verify LZ4 reference library
+        script: |
+          set -euo pipefail
+
+          if [[ ! -f .lz4-ref ]] || [[ "$(cat .lz4-ref)" != "$LZ4_REF" ]] || [[ ! -f lz4-checksums.txt ]]; then
+            rm -f lz4.h lz4.c lz4hc.h lz4hc.c lz4-checksums.txt
+            BASE="https://raw.githubusercontent.com/lz4/lz4/${LZ4_REF}/lib"
+
+            for f in lz4.h lz4.c lz4hc.h lz4hc.c; do
+              curl -fsSL --retry 3 --retry-all-errors "${BASE}/${f}" -o "$f"
+            done
+
+            shasum -a 256 lz4.h lz4.c lz4hc.h lz4hc.c > lz4-checksums.txt
+            shasum -a 256 -c lz4-checksums.txt
+            printf '%s\n' "$LZ4_REF" > .lz4-ref
+          else
+            echo "Using cached LZ4 ${LZ4_REF}"
+            shasum -a 256 -c lz4-checksums.txt
+          fi
+
+      - name: Fetch or verify astcenc source
+        script: |
+          set -euo pipefail
+
+          if [[ ! -f astcenc/astcenc.h ]] || [[ ! -f astcenc/checksums.txt ]] || [[ ! -f astcenc/.ref ]] || [[ "$(cat astcenc/.ref)" != "$ASTCENC_REF" ]]; then
+            rm -rf astcenc astcenc-src astcenc.tar.gz
+            curl -fsSL --retry 3 --retry-all-errors \
+              "https://github.com/ARM-software/astc-encoder/archive/refs/tags/${ASTCENC_REF}.tar.gz" \
+              -o astcenc.tar.gz
+
+            mkdir -p astcenc-src astcenc
+            tar -xzf astcenc.tar.gz -C astcenc-src --strip-components=1
+            cp astcenc-src/Source/astcenc*.h astcenc-src/Source/astcenc_*.cpp astcenc/
+            cp astcenc-src/LICENSE.txt astcenc/
+            (cd astcenc && shasum -a 256 *.h *.cpp > checksums.txt)
+            printf '%s\n' "$ASTCENC_REF" > astcenc/.ref
+          else
+            echo "Using cached astcenc ${ASTCENC_REF}"
+          fi
+
+          (cd astcenc && shasum -a 256 -c checksums.txt)
+
+      - name: Compile astcenc
+        script: |
+          set -euo pipefail
+          IOS_SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          mkdir -p astcenc-obj
+
+          for source in astcenc/astcenc_*.cpp; do
+            xcrun -sdk iphoneos clang++ \
+              -c \
+              -std=c++14 \
+              -O3 \
+              -fno-strict-aliasing \
+              -isysroot "$IOS_SDK" \
+              -arch arm64 \
+              -miphoneos-version-min=15.0 \
+              -DASTCENC_NEON=1 \
+              -DASTCENC_SSE=0 \
+              -DASTCENC_AVX=0 \
+              -DASTCENC_POPCNT=0 \
+              -DASTCENC_F16C=0 \
+              -DASTCENC_SVE=0 \
+              -Iastcenc \
+              "$source" \
+              -o "astcenc-obj/$(basename "${source%.cpp}").o"
+          done
+
+      - name: Compile Metal transcoder
+        script: |
+          set -euo pipefail
+          xcrun -sdk iphoneos metal -c -O3 -std=metal3.0 \
+            -target air64-apple-ios15.0 \
+            src/Mods/Transcoder/Astc.metal \
+            -o Astc.air
+          xcrun -sdk iphoneos metallib Astc.air -o Astc.metallib
+
+      - name: Compile ASTC encoder
+        script: |
+          set -euo pipefail
+          IOS_SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          clang \
+            -c \
+            -std=gnu++17 \
+            -O3 \
+            -fno-strict-aliasing \
+            -fobjc-arc \
+            -fmodules \
+            -isysroot "$IOS_SDK" \
+            -arch arm64 \
+            -miphoneos-version-min=15.0 \
+            -I. -Isrc/Diagnostics -Isrc/Mods/Transcoder -Iastcenc \
+            src/Mods/Transcoder/Astc.mm \
+            -o Astc.o
+
+      - name: Compile Crunch decoder
+        script: |
+          set -euo pipefail
+          IOS_SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          clang \
+            -c \
+            -std=gnu++17 \
+            -O3 \
+            -fno-strict-aliasing \
+            -fobjc-arc \
+            -fmodules \
+            -isysroot "$IOS_SDK" \
+            -arch arm64 \
+            -miphoneos-version-min=15.0 \
+            -I. -Isrc/Diagnostics -Isrc/Mods/Transcoder \
+            src/Mods/Transcoder/Crunch.mm \
+            -o Crunch.o
+
+      - name: Compile tweak dylib
+        script: |
+          set -euo pipefail
+          IOS_SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+
+          clang \
+            -dynamiclib \
+            -O3 \
+            -fobjc-arc \
+            -fmodules \
+            -Wno-nullability-completeness \
+            -Wno-deprecated-declarations \
+            -Wno-protocol \
+            -Wno-objc-protocol-method-implementation \
+            -isysroot "$IOS_SDK" \
+            -arch arm64 \
+            -miphoneos-version-min=15.0 \
+            -DZS_BUILD_NUMBER="${BUILD_NUMBER}" \
+            -DZS_BUILD_CHANNEL=nightly \
+            -DZS_BUILD_BRANCH="\"${CM_BRANCH}\"" \
+            -framework Foundation \
+            -framework UIKit \
+            -framework QuartzCore \
+            -framework Metal \
+            -framework CoreText \
+            -framework ImageIO \
+            -framework UniformTypeIdentifiers \
+            -framework PhotosUI \
+            -framework Security \
+            -framework CoreLocation \
+            -framework WebKit \
+            -framework AVFoundation \
+            -framework CoreMedia \
+            -framework CoreVideo \
+            -framework VideoToolbox \
+            -lcompression \
+            -lc++ \
+            -stdlib=libc++ \
+            -install_name "@rpath/ZSingularity.dylib" \
+            -Wl,-ld_classic \
+            -Wl,-sectcreate,__DATA,__zstips,src/Resources/tips.json \
+            -Wl,-sectcreate,__DATA,__zsastcmetal,Astc.metallib \
+            -I. \
+            -Isrc/Core -Isrc/Core/RamBypass -Isrc/UI/Core -Isrc/UI/Sections -Isrc/UI/Components -Isrc/UI/Misc -Isrc/UI/Docs -Isrc/Mods -Isrc/Mods/BundleTools -Isrc/Mods/Transcoder -Isrc/Network -Isrc/Diagnostics -Isrc/Resources -Isrc/Notifications \
+            src/Mods/BundleTools/UnityBundleTools.m \
+            src/Mods/BundleTools/AssetExplorer.m \
+            src/Core/IL2CppIntrospection.m \
+            src/Mods/Dumper/Dumper.m \
+            src/Mods/Dumper/ScriptDump.m \
+            src/Mods/Dumper/BinaryDiff.m \
+            src/Core/DumpTypeRegistry.m \
+            src/Core/Engine.m \
+            src/Core/Hook.m \
+            src/Core/Rebind.m \
+            src/Core/BinaryPatcher.m \
+            src/Core/RamBypass/RamDonor.m \
+            src/Core/RamBypass/DonatedHeap.m \
+            src/Diagnostics/Diagnostics.m \
+            src/Diagnostics/ZSPerf.m \
+            src/Mods/Mods.m \
+            src/Mods/Transcoder/Transcoder.m \
+            src/Mods/Transcoder/TexComp.m \
+            src/Network/PatchManifestNetwork.m \
+            src/Network/Updater.m \
+            src/UI/*/*.m \
+            lz4.c \
+            lz4hc.c \
+            Crunch.o \
+            Astc.o \
+            astcenc-obj/*.o \
+            -o ZSingularity.dylib
+
+      - name: Ad-hoc codesign
+        script: |
+          set -euo pipefail
+          codesign -f -s - ZSingularity.dylib
+
+      - name: Verify architecture
+        script: |
+          set -euo pipefail
+          lipo -info ZSingularity.dylib
+
+      - name: Compile memory donor extension
+        script: |
+          set -euo pipefail
+          IOS_SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          rm -rf ZSRamDonor.appex ZSRamDonor.appex.zip
+          mkdir -p ZSRamDonor.appex
+
+          clang \
+            -O2 \
+            -fobjc-arc \
+            -fmodules \
+            -fapplication-extension \
+            -isysroot "$IOS_SDK" \
+            -arch arm64 \
+            -miphoneos-version-min=15.0 \
+            -framework Foundation \
+            -Wl,-e,_NSExtensionMain \
+            -Isrc/Core/RamBypass \
+            src/Extension/ZSRamDonor/main.m \
+            -o ZSRamDonor.appex/ZSRamDonor
+
+          cp src/Extension/ZSRamDonor/Info.plist ZSRamDonor.appex/Info.plist
+          codesign -f -s - ZSRamDonor.appex
+          ditto -c -k --keepParent ZSRamDonor.appex ZSRamDonor.appex.zip
+
+      - name: Publish nightly GitHub release
+        script: |
+          set -euo pipefail
+
+          : "${GH_TOKEN:?GH_TOKEN is not configured in the github_release environment group}"
+          : "${CM_REPO_SLUG:?CM_REPO_SLUG is unavailable; ensure this app is connected to GitHub}"
+          : "${CM_COMMIT:?CM_COMMIT is unavailable}"
+
+          if ! command -v gh >/dev/null 2>&1; then
+            brew install gh
+          fi
+
+          REPO="$CM_REPO_SLUG"
+          export GH_TOKEN
+
+          # Delete the existing nightly release and its tag, if present.
+          if gh release view nightly --repo "$REPO" >/dev/null 2>&1; then
+            gh release delete nightly --repo "$REPO" --yes --cleanup-tag
+            sleep 2
+          fi
+
+          # Publish the newly built artifacts against the exact source commit.
+          gh release create nightly \
+            ZSingularity.dylib \
+            ZSRamDonor.appex.zip \
+            --repo "$REPO" \
+            --title "Nightly build ${BUILD_NUMBER}" \
+            --notes "Automated nightly build ${BUILD_NUMBER} (commit ${CM_COMMIT})." \
+            --prerelease \
+            --target "$CM_COMMIT"
+
+    artifacts:
+      - ZSingularity.dylib
+      - ZSRamDonor.appex.zip
+      - Astc.metallib
