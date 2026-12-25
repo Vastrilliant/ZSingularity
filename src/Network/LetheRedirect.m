@@ -1,4 +1,5 @@
 #import "LetheRedirect.h"
+#import "LetheAuth.h"
 #import "ZTweakLog.h"
 #import "Engine.h"
 #import "Hook.h"
@@ -10,6 +11,7 @@ static NSString * const kLetheSettingsSection = @"network";
 static NSString * const kLetheLoggingKey = @"letheRequestLogging";
 static NSString * const kLetheModeKey = @"letheMode";
 static NSString * const kLetheServerHost = @"api.lethelc.site";
+static NSString * const kLetheMarkerHost = @"zs-lethe.invalid";
 static const NSUInteger kLetheMaxBodyLog = 1500;
 
 static BOOL gLetheLogging;
@@ -19,6 +21,8 @@ static IMP gOrigDataCompletion;
 static IMP gOrigUploadData;
 static IMP gOrigUploadFile;
 static IMP gOrigUploadStream;
+static IMP gOrigSession;
+static IMP gOrigSessionDelegate;
 static NSMutableSet<NSString *> *gDecryptedPaths;
 
 static BOOL LRContainsAny(NSString *value, NSArray<NSString *> *needles) {
@@ -73,9 +77,7 @@ static NSURLRequest *LRRoute(NSURLRequest *request, BOOL *blocked) {
 
     NSString *host = request.URL.host.lowercaseString;
     NSString *path = request.URL.path ?: @"";
-    BOOL drop = !LRIsAPIHost(host) ||
-                [path.lowercaseString containsString:@"/login/signinas"] ||
-                [request valueForHTTPHeaderField:@"Content-Encrypted"] != nil;
+    BOOL drop = !LRIsAPIHost(host);
 
     NSMutableURLRequest *routed = [request mutableCopy];
     if (drop) {
@@ -86,12 +88,12 @@ static NSURLRequest *LRRoute(NSURLRequest *request, BOOL *blocked) {
     } else {
         NSURLComponents *components = [NSURLComponents componentsWithURL:request.URL resolvingAgainstBaseURL:YES];
         components.scheme = @"https";
-        components.host = kLetheServerHost;
+        components.host = kLetheMarkerHost;
         components.port = nil;
         routed.URL = components.URL;
         [routed setValue:nil forHTTPHeaderField:@"Host"];
     }
-    ZLog(@"[Lethe] %@ %@%@", drop ? @"blocked" : @"redirected", host, path);
+    ZLog(@"[Lethe] %@ %@%@", drop ? @"blocked" : @"routed", host, path);
     return routed;
 }
 
@@ -225,6 +227,150 @@ static id LRUploadStream(id self, SEL _cmd, NSURLRequest *request) {
     return ((id (*)(id, SEL, NSURLRequest *))gOrigUploadStream)(self, _cmd, LRRoute(request, NULL));
 }
 
+static NSData *LRStreamData(NSInputStream *stream) {
+    if (!stream) return nil;
+    NSMutableData *data = [NSMutableData data];
+    uint8_t buffer[4096];
+    [stream open];
+    NSInteger length;
+    while ((length = [stream read:buffer maxLength:sizeof(buffer)]) > 0) [data appendBytes:buffer length:length];
+    [stream close];
+    return length < 0 ? nil : data;
+}
+
+static NSData *LRDecryptBody(NSData *body, NSString *timestamp) {
+    NSString *base64 = [[NSString alloc] initWithData:body encoding:NSUTF8StringEncoding];
+    if (!base64.length) return nil;
+    __block NSData *plain = nil;
+    dispatch_sync(dispatch_get_main_queue(), ^{
+        plain = LRDecrypt(base64, timestamp.longLongValue);
+    });
+    return plain;
+}
+
+static BOOL LRHasTokenKey(id value) {
+    if ([value isKindOfClass:NSDictionary.class]) {
+        for (NSString *key in (NSDictionary *)value) {
+            if ([key.lowercaseString containsString:@"token"] || LRHasTokenKey(((NSDictionary *)value)[key])) return YES;
+        }
+    } else if ([value isKindOfClass:NSArray.class]) {
+        for (id item in (NSArray *)value) {
+            if (LRHasTokenKey(item)) return YES;
+        }
+    }
+    return NO;
+}
+
+static NSData *LRSteamLogin(NSDictionary *packet) {
+    NSData *token = [[LetheAuth token] dataUsingEncoding:NSUTF8StringEncoding];
+    NSDictionary *original = packet[@"parameters"];
+    if (!token.length || ![original isKindOfClass:NSDictionary.class]) return nil;
+
+    const uint8_t *bytes = token.bytes;
+    NSMutableString *hex = [NSMutableString stringWithCapacity:token.length * 2];
+    for (NSUInteger i = 0; i < token.length; i++) [hex appendFormat:@"%02x", bytes[i]];
+
+    NSMutableDictionary *parameters = [NSMutableDictionary dictionaryWithObject:hex forKey:@"steamToken"];
+    for (NSString *key in @[@"version", @"deviceModel", @"deviceLanguage"]) {
+        if (original[key]) parameters[key] = original[key];
+    }
+    return [NSJSONSerialization dataWithJSONObject:@{@"parameters": parameters} options:0 error:nil];
+}
+
+@interface LRProtocol : NSURLProtocol
+@property (nonatomic, strong) NSURLSessionDataTask *task;
+@end
+
+@implementation LRProtocol
+
++ (BOOL)canInitWithRequest:(NSURLRequest *)request {
+    return [request.URL.host isEqualToString:kLetheMarkerHost];
+}
+
++ (NSURLRequest *)canonicalRequestForRequest:(NSURLRequest *)request {
+    return request;
+}
+
+- (void)fail:(NSString *)reason {
+    ZLog(@"[Lethe] %@ failed: %@", self.request.URL.path, reason);
+    [self.client URLProtocol:self didFailWithError:[NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorCannotConnectToHost userInfo:nil]];
+}
+
+- (void)startLoading {
+    NSString *path = self.request.URL.path;
+    NSData *body = self.request.HTTPBody ?: LRStreamData(self.request.HTTPBodyStream);
+    NSString *timestamp = [self.request valueForHTTPHeaderField:@"Content-Encrypted"];
+
+    if (timestamp) {
+        body = LRDecryptBody(body, timestamp);
+        if (!body) return [self fail:@"could not decrypt"];
+    }
+
+    NSString *lower = path.lowercaseString;
+    if (body.length) {
+        NSDictionary *packet = [NSJSONSerialization JSONObjectWithData:body options:0 error:nil];
+        if (![packet isKindOfClass:NSDictionary.class]) return [self fail:@"body is not a JSON object"];
+        if ([lower hasSuffix:@"/login/signinasgoogle"] || [lower hasSuffix:@"/login/signinasapple"]) {
+            body = LRSteamLogin(packet);
+            if (!body) return [self fail:@"no valid Lethe token, run /lethelogin"];
+            path = @"/login/SignInAsSteam";
+        } else if ([lower containsString:@"/login/signinas"] || LRHasTokenKey(packet)) {
+            return [self fail:@"request carries credentials"];
+        }
+    }
+
+    NSURLComponents *components = [NSURLComponents componentsWithURL:self.request.URL resolvingAgainstBaseURL:YES];
+    components.host = kLetheServerHost;
+    components.path = path;
+    NSMutableURLRequest *outgoing = [NSMutableURLRequest requestWithURL:components.URL];
+    outgoing.HTTPMethod = self.request.HTTPMethod;
+    outgoing.HTTPBody = body;
+    if (body.length) [outgoing setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+
+    CFRunLoopRef loop = (CFRunLoopRef)CFRetain(CFRunLoopGetCurrent());
+    self.task = [NSURLSession.sharedSession dataTaskWithRequest:outgoing completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        CFRunLoopPerformBlock(loop, kCFRunLoopCommonModes, ^{
+            if (self.task.state == NSURLSessionTaskStateCanceling) return;
+            if (error) {
+                [self fail:error.localizedDescription];
+                return;
+            }
+            NSInteger status = ((NSHTTPURLResponse *)response).statusCode;
+            ZLog(@"[Lethe] %@ -> %ld (%lu bytes)", path, (long)status, (unsigned long)data.length);
+            NSHTTPURLResponse *reply = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:status HTTPVersion:@"HTTP/1.1"
+                headerFields:@{@"Content-Type": response.MIMEType ?: @"application/json",
+                               @"Content-Length": @(data.length).stringValue}];
+            [self.client URLProtocol:self didReceiveResponse:reply cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+            [self.client URLProtocol:self didLoadData:data ?: [NSData data]];
+            [self.client URLProtocolDidFinishLoading:self];
+        });
+        CFRunLoopWakeUp(loop);
+        CFRelease(loop);
+    }];
+    [self.task resume];
+}
+
+- (void)stopLoading {
+    [self.task cancel];
+}
+
+@end
+
+static NSURLSessionConfiguration *LRConfigure(NSURLSessionConfiguration *configuration) {
+    if (!gLetheMode) return configuration;
+    NSURLSessionConfiguration *copy = [configuration copy];
+    copy.protocolClasses = [@[LRProtocol.class] arrayByAddingObjectsFromArray:copy.protocolClasses ?: @[]];
+    return copy;
+}
+
+static id LRSession(id self, SEL _cmd, NSURLSessionConfiguration *configuration) {
+    return ((id (*)(id, SEL, NSURLSessionConfiguration *))gOrigSession)(self, _cmd, LRConfigure(configuration));
+}
+
+static id LRSessionDelegate(id self, SEL _cmd, NSURLSessionConfiguration *configuration, id delegate, NSOperationQueue *queue) {
+    return ((id (*)(id, SEL, NSURLSessionConfiguration *, id, NSOperationQueue *))gOrigSessionDelegate)(self, _cmd, LRConfigure(configuration), delegate, queue);
+}
+
 static void LRGateTaskClass(Class cls, NSMutableSet<NSValue *> *gated) {
     Method method = class_getInstanceMethod(cls, @selector(resume));
     if (!method) return;
@@ -247,6 +393,9 @@ static void LRInstall(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         gDecryptedPaths = [NSMutableSet set];
+        Class sessionMeta = object_getClass(NSURLSession.class);
+        zs_hook_swizzle_instance(sessionMeta, @selector(sessionWithConfiguration:), (IMP)LRSession, &gOrigSession);
+        zs_hook_swizzle_instance(sessionMeta, @selector(sessionWithConfiguration:delegate:delegateQueue:), (IMP)LRSessionDelegate, &gOrigSessionDelegate);
         NSURLSession *probe = [NSURLSession sessionWithConfiguration:NSURLSessionConfiguration.ephemeralSessionConfiguration];
         Class cls = object_getClass(probe);
         zs_hook_swizzle_instance(cls, @selector(dataTaskWithRequest:), (IMP)LRData, &gOrigData);

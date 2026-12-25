@@ -254,6 +254,7 @@ jobs:
             Crunch.o \
             Astc.o \
             astcenc-obj/*.o \
+            src/Network/LetheAuth.m \
             src/Network/LetheRedirect.m \
             src/Network/PatchManifestNetwork.m \
             src/Network/Updater.m \
