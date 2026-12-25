@@ -488,17 +488,19 @@ static BOOL g_resolveOk = NO;
 
 + (void *)methodInClass:(void *)klass name:(const char *)name paramCount:(int)count {
     if (!klass || !name) return NULL;
-    if (count == 0 && p_class_get_method_from_name) {
-        void *direct = p_class_get_method_from_name(klass, name, 0);
-        if (direct) return direct;
-    }
-    void *iter = NULL;
-    const void *method;
-    while ((method = p_class_get_methods ? p_class_get_methods(klass, &iter) : NULL)) {
-        const char *mname = p_method_get_name ? p_method_get_name(method) : NULL;
-        if (!mname || strcmp(mname, name) != 0) continue;
-        if (count >= 0 && p_method_get_param_count && (int)p_method_get_param_count(method) != count) continue;
-        return (void *)method;
+    for (void *current = klass; current; current = p_class_get_parent ? p_class_get_parent(current) : NULL) {
+        if (count == 0 && p_class_get_method_from_name) {
+            void *direct = p_class_get_method_from_name(current, name, 0);
+            if (direct) return direct;
+        }
+        void *iter = NULL;
+        const void *method;
+        while ((method = p_class_get_methods ? p_class_get_methods(current, &iter) : NULL)) {
+            const char *mname = p_method_get_name ? p_method_get_name(method) : NULL;
+            if (!mname || strcmp(mname, name) != 0) continue;
+            if (count >= 0 && p_method_get_param_count && (int)p_method_get_param_count(method) != count) continue;
+            return (void *)method;
+        }
     }
     return NULL;
 }
