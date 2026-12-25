@@ -8,7 +8,6 @@
 #if defined(__APPLE__) && defined(__aarch64__)
 #include <libkern/OSCacheControl.h>
 #include <mach/mach.h>
-#include <mach/mach_vm.h>
 #include <mach/vm_region.h>
 #include <pthread.h>
 #include <sys/mman.h>
@@ -391,7 +390,7 @@ static void *hook_alloc_near(void *target, size_t size)
             uintptr_t gapEnd = regionStart & ~(uintptr_t)(pageSize - 1);
             if (gapEnd > gapStart && (gapEnd - gapStart) >= size) {
                 vm_address_t addr = (vm_address_t)gapStart;
-                if (mach_vm_allocate(task, &addr, size, VM_FLAGS_FIXED) == KERN_SUCCESS) {
+                if (vm_allocate(task, &addr, size, VM_FLAGS_FIXED) == KERN_SUCCESS) {
                     return (void *)addr;
                 }
             }
