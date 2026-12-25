@@ -79,6 +79,12 @@ NS_ASSUME_NONNULL_BEGIN
 + (const uint16_t *)stringCharsOfIl2CppString:(void *)str;
 + (const char *)nameOfClass:(void *)klass;
 + (const void *)returnTypeForMethod:(const void *)method;
++ (uint32_t)flagsOfMethod:(const void *)method;
++ (void *)findMethodInClass:(void *)klass name:(const char *)name paramCount:(int)count;
++ (const char *)nameOfParamOfMethod:(const void *)method index:(uint32_t)index;
++ (BOOL)isByRefType:(const void *)type;
++ (const void *)elementTypeOfType:(const void *)type;
++ (void *)methodInClass:(void *)klass name:(const char *)name paramCount:(int)count;
 + (int32_t)typeEnumOfType:(const void *)type;
 + (void *)unboxObject:(void *)obj;
 + (void *)boxValue:(void *)data forClass:(void *)klass;

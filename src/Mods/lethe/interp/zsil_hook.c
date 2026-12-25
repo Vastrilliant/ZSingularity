@@ -1,0 +1,463 @@
+#include "zsil_hook.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static ZsilHookInstallerFn gSiteInstaller;
+static ZsilHookInstallerFn gPointerInstaller;
+
+void *zsil_hook_records[ZSIL_HOOK_STUB_COUNT];
+
+void zsil_hook_set_installers(ZsilHookInstallerFn siteInstaller, ZsilHookInstallerFn pointerInstaller) {
+    gSiteInstaller = siteInstaller;
+    gPointerInstaller = pointerInstaller;
+}
+
+int zsil_hook_is_patched(void *methodInfo) {
+    for (int i = 0; i < ZSIL_HOOK_STUB_COUNT; i++) {
+        ZsilHookRecord *rec = (ZsilHookRecord *)zsil_hook_records[i];
+        if (rec && rec->methodInfo == methodInfo) return 1;
+    }
+    return 0;
+}
+
+static int gHookSlotCount;
+
+#if defined(__APPLE__) && defined(__aarch64__)
+
+static void zsil_hook_stub_0(void);
+static void zsil_hook_stub_1(void);
+static void zsil_hook_stub_2(void);
+static void zsil_hook_stub_3(void);
+static void zsil_hook_stub_4(void);
+static void zsil_hook_stub_5(void);
+static void zsil_hook_stub_6(void);
+static void zsil_hook_stub_7(void);
+static void zsil_hook_stub_8(void);
+static void zsil_hook_stub_9(void);
+static void zsil_hook_stub_10(void);
+static void zsil_hook_stub_11(void);
+static void zsil_hook_stub_12(void);
+static void zsil_hook_stub_13(void);
+static void zsil_hook_stub_14(void);
+static void zsil_hook_stub_15(void);
+static void zsil_hook_stub_16(void);
+static void zsil_hook_stub_17(void);
+static void zsil_hook_stub_18(void);
+static void zsil_hook_stub_19(void);
+static void zsil_hook_stub_20(void);
+static void zsil_hook_stub_21(void);
+static void zsil_hook_stub_22(void);
+static void zsil_hook_stub_23(void);
+static void zsil_hook_stub_24(void);
+static void zsil_hook_stub_25(void);
+static void zsil_hook_stub_26(void);
+static void zsil_hook_stub_27(void);
+static void zsil_hook_stub_28(void);
+static void zsil_hook_stub_29(void);
+static void zsil_hook_stub_30(void);
+static void zsil_hook_stub_31(void);
+
+static void *const gHookStubs[ZSIL_HOOK_STUB_COUNT] = {
+    (void *)&zsil_hook_stub_0, (void *)&zsil_hook_stub_1, (void *)&zsil_hook_stub_2, (void *)&zsil_hook_stub_3,
+    (void *)&zsil_hook_stub_4, (void *)&zsil_hook_stub_5, (void *)&zsil_hook_stub_6, (void *)&zsil_hook_stub_7,
+    (void *)&zsil_hook_stub_8, (void *)&zsil_hook_stub_9, (void *)&zsil_hook_stub_10, (void *)&zsil_hook_stub_11,
+    (void *)&zsil_hook_stub_12, (void *)&zsil_hook_stub_13, (void *)&zsil_hook_stub_14, (void *)&zsil_hook_stub_15,
+    (void *)&zsil_hook_stub_16, (void *)&zsil_hook_stub_17, (void *)&zsil_hook_stub_18, (void *)&zsil_hook_stub_19,
+    (void *)&zsil_hook_stub_20, (void *)&zsil_hook_stub_21, (void *)&zsil_hook_stub_22, (void *)&zsil_hook_stub_23,
+    (void *)&zsil_hook_stub_24, (void *)&zsil_hook_stub_25, (void *)&zsil_hook_stub_26, (void *)&zsil_hook_stub_27,
+    (void *)&zsil_hook_stub_28, (void *)&zsil_hook_stub_29, (void *)&zsil_hook_stub_30, (void *)&zsil_hook_stub_31,
+};
+
+#define ZSIL_HOOK_STUB_ASM(N) \
+__asm__( \
+    ".text\n" \
+    ".p2align 2\n" \
+    "_zsil_hook_stub_" #N ":\n" \
+    "adrp x17, _zsil_hook_records@PAGE\n" \
+    "add x17, x17, _zsil_hook_records@PAGEOFF\n" \
+    "ldr x17, [x17, #(" #N "*8)]\n" \
+    "b _zsil_hook_trampoline\n" \
+);
+
+ZSIL_HOOK_STUB_ASM(0)
+ZSIL_HOOK_STUB_ASM(1)
+ZSIL_HOOK_STUB_ASM(2)
+ZSIL_HOOK_STUB_ASM(3)
+ZSIL_HOOK_STUB_ASM(4)
+ZSIL_HOOK_STUB_ASM(5)
+ZSIL_HOOK_STUB_ASM(6)
+ZSIL_HOOK_STUB_ASM(7)
+ZSIL_HOOK_STUB_ASM(8)
+ZSIL_HOOK_STUB_ASM(9)
+ZSIL_HOOK_STUB_ASM(10)
+ZSIL_HOOK_STUB_ASM(11)
+ZSIL_HOOK_STUB_ASM(12)
+ZSIL_HOOK_STUB_ASM(13)
+ZSIL_HOOK_STUB_ASM(14)
+ZSIL_HOOK_STUB_ASM(15)
+ZSIL_HOOK_STUB_ASM(16)
+ZSIL_HOOK_STUB_ASM(17)
+ZSIL_HOOK_STUB_ASM(18)
+ZSIL_HOOK_STUB_ASM(19)
+ZSIL_HOOK_STUB_ASM(20)
+ZSIL_HOOK_STUB_ASM(21)
+ZSIL_HOOK_STUB_ASM(22)
+ZSIL_HOOK_STUB_ASM(23)
+ZSIL_HOOK_STUB_ASM(24)
+ZSIL_HOOK_STUB_ASM(25)
+ZSIL_HOOK_STUB_ASM(26)
+ZSIL_HOOK_STUB_ASM(27)
+ZSIL_HOOK_STUB_ASM(28)
+ZSIL_HOOK_STUB_ASM(29)
+ZSIL_HOOK_STUB_ASM(30)
+ZSIL_HOOK_STUB_ASM(31)
+
+__asm__(
+    ".text\n"
+    ".p2align 2\n"
+    ".globl _zsil_hook_trampoline\n"
+    "_zsil_hook_trampoline:\n"
+    "stp x19, x20, [sp, #-32]!\n"
+    "stp x29, x30, [sp, #16]\n"
+    "mov x19, x17\n"
+    "sub sp, sp, #208\n"
+    "stp x0, x1, [sp, #0]\n"
+    "stp x2, x3, [sp, #16]\n"
+    "stp x4, x5, [sp, #32]\n"
+    "stp x6, x7, [sp, #48]\n"
+    "str x8, [sp, #64]\n"
+    "stp q0, q1, [sp, #80]\n"
+    "stp q2, q3, [sp, #112]\n"
+    "stp q4, q5, [sp, #144]\n"
+    "stp q6, q7, [sp, #176]\n"
+    "mov x0, x19\n"
+    "mov x1, sp\n"
+    "add x2, sp, #240\n"
+    "bl _zsil_hook_before\n"
+    "cbz w0, 1f\n"
+    "ldp q0, q1, [sp, #80]\n"
+    "ldp q2, q3, [sp, #112]\n"
+    "ldp q4, q5, [sp, #144]\n"
+    "ldp q6, q7, [sp, #176]\n"
+    "ldp x0, x1, [sp, #0]\n"
+    "ldp x2, x3, [sp, #16]\n"
+    "ldp x4, x5, [sp, #32]\n"
+    "ldp x6, x7, [sp, #48]\n"
+    "ldr x8, [sp, #64]\n"
+    "ldr x16, [x19, #0]\n"
+    "add sp, sp, #240\n"
+    "blr x16\n"
+    "sub sp, sp, #240\n"
+    "str x0, [sp, #0]\n"
+    "str q0, [sp, #80]\n"
+    "b 2f\n"
+    "1:\n"
+    "2:\n"
+    "mov x0, x19\n"
+    "mov x1, sp\n"
+    "bl _zsil_hook_after\n"
+    "ldr q0, [sp, #80]\n"
+    "ldr x0, [sp, #0]\n"
+    "add sp, sp, #208\n"
+    "ldp x29, x30, [sp, #16]\n"
+    "ldp x19, x20, [sp], #32\n"
+    "ret\n"
+);
+
+#else
+
+static void *const gHookStubs[ZSIL_HOOK_STUB_COUNT] = { NULL };
+
+#endif
+
+static int hook_is_float(uint8_t et) {
+    return et == 0x0C || et == 0x0D;
+}
+
+int zsil_hook_install(ZsilVm *vm, void *methodInfo, ZsilMethod **prefixes, int prefixCount, ZsilMethod **postfixes, int postfixCount) {
+    if (!vm || !methodInfo) return 0;
+    if (!gHookStubs[0] && !(gSiteInstaller || gPointerInstaller)) {
+        zsil_log(vm, 2, "native method hooks are not available on this platform");
+        return 0;
+    }
+    ZsilHostMethodInfo info;
+    memset(&info, 0, sizeof(info));
+    if (!vm->host.describe_method || vm->host.describe_method(vm->host.user, methodInfo, &info) != ZSIL_OK) {
+        zsil_log(vm, 2, "cannot patch method: description unavailable");
+        return 0;
+    }
+    if (info.paramCount > ZSIL_HOOK_MAX_PARAMS) {
+        zsil_log(vm, 2, "cannot patch method: too many parameters (%d)", info.paramCount);
+        return 0;
+    }
+    if (info.returnEt == 0x11 || info.returnEt == 0x15) {
+        zsil_log(vm, 2, "cannot patch method: value-type return is not supported");
+        return 0;
+    }
+    for (int i = 0; i < info.paramCount; i++) {
+        if (info.params[i].et == 0x11 || info.params[i].et == 0x15) {
+            zsil_log(vm, 2, "cannot patch method: value-type parameter %d is not supported", i);
+            return 0;
+        }
+    }
+    if (prefixCount > ZSIL_HOOK_MAX_PATCHES || postfixCount > ZSIL_HOOK_MAX_PATCHES) return 0;
+    int slot = -1;
+    for (int i = 0; i < ZSIL_HOOK_STUB_COUNT; i++) {
+        if (!zsil_hook_records[i]) { slot = i; break; }
+    }
+    if (slot < 0) {
+        zsil_log(vm, 2, "cannot patch method: hook stub table is full");
+        return 0;
+    }
+    ZsilHookRecord *rec = (ZsilHookRecord *)zsil_arena_alloc(vm, sizeof(ZsilHookRecord));
+    if (!rec) return 0;
+    rec->vm = vm;
+    rec->methodInfo = methodInfo;
+    rec->slot = slot;
+    rec->isStatic = info.hasThis ? 0 : 1;
+    rec->paramCount = info.paramCount;
+    rec->returnEt = info.returnEt;
+    rec->returnIsFloat = hook_is_float(info.returnEt);
+    for (int i = 0; i < info.paramCount; i++) {
+        rec->params[i].et = info.params[i].et;
+        rec->params[i].byref = info.params[i].byref;
+        if (info.params[i].name && info.params[i].name[0]) {
+            rec->params[i].name = zsil_arena_strdup(vm, info.params[i].name);
+        }
+    }
+    for (int i = 0; i < prefixCount; i++) rec->prefixes[rec->prefixCount++] = prefixes[i];
+    for (int i = 0; i < postfixCount; i++) rec->postfixes[rec->postfixCount++] = postfixes[i];
+
+    void *stub = gHookStubs[slot];
+    zsil_hook_records[slot] = rec;
+    void *original = NULL;
+    int installed = 0;
+    int isSite = 0;
+    if (gSiteInstaller) {
+        if (gSiteInstaller(methodInfo, stub, &original) && original) { installed = 1; isSite = 1; }
+    } else {
+#if defined(__APPLE__) && defined(__aarch64__)
+        extern int zs_hook_patched_method(const void *method, void *replacement, void **original);
+        if (zs_hook_patched_method(methodInfo, stub, &original) && original) { installed = 1; isSite = 1; }
+#endif
+    }
+    if (!installed) {
+        original = NULL;
+        if (gPointerInstaller) {
+            if (gPointerInstaller(methodInfo, stub, &original) && original) installed = 1;
+        } else {
+#if defined(__APPLE__) && defined(__aarch64__)
+            extern int zs_hook_il2cpp_method(const void *method, void *replacement, void **original);
+            if (zs_hook_il2cpp_method(methodInfo, stub, &original) && original) installed = 1;
+#endif
+        }
+    }
+    if (!installed) {
+        zsil_hook_records[slot] = NULL;
+        zsil_log(vm, 2, "could not install native hook for method");
+        return 0;
+    }
+    rec->original = original;
+    zsil_log(vm, 1, "installed native hook via %s", isSite ? "call site" : "method pointer");
+    gHookSlotCount++;
+    return 1;
+}
+
+static void hook_read_target_param(ZsilHookRecord *rec, ZsilHookFrame *frame, uint64_t *stackArgs,
+                                    int *gp, int *fp, int *sp, int index, ZsilValue *out) {
+    memset(out, 0, sizeof(*out));
+    uint8_t et = rec->params[index].et;
+    int byref = rec->params[index].byref;
+    if (!byref && hook_is_float(et)) {
+        uint64_t raw = 0;
+        if (*fp < 8) {
+            memcpy(&raw, frame->q[*fp], 8);
+            (*fp)++;
+        } else {
+            raw = stackArgs ? stackArgs[(*sp)++] : 0;
+        }
+        if (et == 0x0C) {
+            uint32_t lo = (uint32_t)raw;
+            out->kind = ZSIL_V_R4;
+            memcpy(&out->v.f, &lo, 4);
+            out->size = 4;
+        } else {
+            out->kind = ZSIL_V_R8;
+            memcpy(&out->v.d, &raw, 8);
+            out->size = 8;
+        }
+        return;
+    }
+    uint64_t raw = 0;
+    if (*gp < 8) {
+        raw = frame->x[(*gp)++];
+    } else {
+        raw = stackArgs ? stackArgs[(*sp)++] : 0;
+    }
+    if (byref) {
+        out->kind = ZSIL_V_BYREF;
+        out->v.p = (void *)(uintptr_t)raw;
+        out->size = 8;
+        return;
+    }
+    switch (et) {
+        case 0x02: out->kind = ZSIL_V_I4; out->v.i = (raw & 0xFF) ? 1 : 0; break;
+        case 0x04: out->kind = ZSIL_V_I4; out->v.i = (int8_t)(raw & 0xFF); break;
+        case 0x05: out->kind = ZSIL_V_I4; out->v.i = (uint8_t)(raw & 0xFF); break;
+        case 0x06: out->kind = ZSIL_V_I4; out->v.i = (int16_t)(raw & 0xFFFF); break;
+        case 0x07: out->kind = ZSIL_V_I4; out->v.i = (uint16_t)(raw & 0xFFFF); break;
+        case 0x08: out->kind = ZSIL_V_I4; out->v.i = (int32_t)(raw & 0xFFFFFFFFu); break;
+        case 0x09: out->kind = ZSIL_V_I4; out->v.i = (int32_t)(uint32_t)(raw & 0xFFFFFFFFu); break;
+        case 0x0A:
+        case 0x0B:
+        case 0x18:
+        case 0x19: out->kind = ZSIL_V_I8; out->v.i = (int64_t)raw; break;
+        default:
+            out->kind = ZSIL_V_HOST;
+            out->v.p = (void *)(uintptr_t)raw;
+            break;
+    }
+    out->size = 8;
+}
+
+static ZsilStatus hook_invoke_patch(ZsilVm *vm, ZsilHookRecord *rec, ZsilHookFrame *frame, ZsilValue *targs, ZsilMethod *method, ZsilValue *outRet) {
+    ZsilMethodDef *def = method ? method->def : NULL;
+    if (!def) return ZSIL_ERR_FORMAT;
+    if (def->parsed != 2 && zsil_method_def_parse(vm, def) != ZSIL_OK) return ZSIL_ERR_FORMAT;
+    int pc = def->paramCount;
+    if (pc > 16) return ZSIL_ERR_UNSUPPORTED;
+    ZsilValue args[16];
+    memset(args, 0, sizeof(args));
+    int64_t scratch[16];
+    memset(scratch, 0, sizeof(scratch));
+    int positional = 0;
+    for (int i = 0; i < pc; i++) {
+        const char *name = (def->paramNames && def->paramNames[i]) ? def->paramNames[i] : "";
+        if (strcmp(name, "__instance") == 0) {
+            args[i].kind = ZSIL_V_HOST;
+            args[i].v.p = (void *)(uintptr_t)frame->x[0];
+            args[i].size = 8;
+        } else if (strcmp(name, "__result") == 0) {
+            args[i].kind = ZSIL_V_BYREF;
+            args[i].v.p = &rec->result;
+            args[i].size = 8;
+        } else if (strcmp(name, "__state") == 0 || strcmp(name, "__originalMethod") == 0 || strncmp(name, "___", 3) == 0) {
+            args[i].kind = ZSIL_V_OBJ;
+        } else {
+            int found = -1;
+            for (int j = 0; j < rec->paramCount; j++) {
+                if (rec->params[j].name && name[0] && strcmp(rec->params[j].name, name) == 0) { found = j; break; }
+            }
+            if (found < 0 && positional < rec->paramCount) found = positional;
+            positional++;
+            if (found >= 0 && found < rec->paramCount) {
+                args[i] = targs[found];
+                if (def->paramTypes && def->paramTypes[i] && def->paramTypes[i]->et == 0x10 && args[i].kind != ZSIL_V_BYREF) {
+                    args[i].kind = ZSIL_V_BYREF;
+                    args[i].v.p = &scratch[i];
+                    args[i].aux = NULL;
+                    args[i].size = 8;
+                }
+            } else if (def->paramTypes && def->paramTypes[i]) {
+                args[i].kind = ZSIL_V_OBJ;
+            }
+        }
+    }
+    ZsilMethodInst *inst = zsil_method_inst_get(vm, method, NULL, 0);
+    if (!inst) return ZSIL_ERR_FORMAT;
+    memset(outRet, 0, sizeof(*outRet));
+    return zsil_exec_method(vm, inst, NULL, args, pc, outRet);
+}
+
+int zsil_hook_before(ZsilHookRecord *rec, ZsilHookFrame *frame, uint64_t *stackArgs) {
+    if (!rec || !rec->vm) return 1;
+    rec->callCount++;
+    ZsilVm *vm = rec->vm;
+    static int nesting;
+    if (nesting > 16) return 1;
+    nesting++;
+    ZsilValue targs[ZSIL_HOOK_MAX_PARAMS];
+    memset(targs, 0, sizeof(targs));
+    int gp = rec->isStatic ? 0 : 1;
+    int fp = 0;
+    int sp = 0;
+    if (!stackArgs) stackArgs = (uint64_t *)((uint8_t *)frame + 240);
+    for (int i = 0; i < rec->paramCount; i++) {
+        hook_read_target_param(rec, frame, stackArgs, &gp, &fp, &sp, i, &targs[i]);
+    }
+    rec->skipped = 0;
+    memset(rec->result, 0, sizeof(rec->result));
+    for (int i = 0; i < rec->prefixCount; i++) {
+        ZsilValue ret;
+        memset(&ret, 0, sizeof(ret));
+        ZsilMethod *pm = rec->prefixes[i];
+        ZsilStatus st = hook_invoke_patch(vm, rec, frame, targs, pm, &ret);
+        if (st != ZSIL_OK) {
+            const char *reason = st == ZSIL_ERR_THROWN ? zsil_exception_message(&vm->thrown) : vm->error;
+            zsil_log(vm, 2, "prefix %s failed: status %d %s", pm->name ? pm->name : "?", (int)st, reason ? reason : "");
+            vm->hasThrown = 0;
+            return 1;
+        }
+        int isBoolReturn = pm->def && pm->def->parsed == 2 && pm->def->returnType && pm->def->returnType->et == 0x02;
+        if (isBoolReturn && zsil_value_as_i64(&ret) == 0) {
+            rec->skipped = 1;
+            return 0;
+        }
+    }
+    return 1;
+}
+
+void zsil_hook_after(ZsilHookRecord *rec, ZsilHookFrame *frame) {
+    if (!rec || !rec->vm) return;
+    ZsilVm *vm = rec->vm;
+    if (rec->returnEt == 0x01) {
+        rec->skipped = 1;
+    } else if (!rec->skipped) {
+        memset(rec->result, 0, sizeof(rec->result));
+        if (rec->returnIsFloat) {
+            memcpy(rec->result, frame->q[0], rec->returnEt == 0x0C ? 4 : 8);
+        } else {
+            memcpy(rec->result, &frame->x[0], 8);
+        }
+    }
+    if (rec->postfixCount > 0) {
+        ZsilValue targs[ZSIL_HOOK_MAX_PARAMS];
+        memset(targs, 0, sizeof(targs));
+        int gp = rec->isStatic ? 0 : 1;
+        int fp = 0;
+        int sp = 0;
+        uint64_t *stackArgs = (uint64_t *)((uint8_t *)frame + 240);
+        for (int i = 0; i < rec->paramCount; i++) {
+            hook_read_target_param(rec, frame, stackArgs, &gp, &fp, &sp, i, &targs[i]);
+        }
+        for (int i = 0; i < rec->postfixCount; i++) {
+            ZsilValue ret;
+            memset(&ret, 0, sizeof(ret));
+            ZsilStatus st = hook_invoke_patch(vm, rec, frame, targs, rec->postfixes[i], &ret);
+            if (st != ZSIL_OK) {
+                const char *reason = st == ZSIL_ERR_THROWN ? zsil_exception_message(&vm->thrown) : vm->error;
+                zsil_log(vm, 2, "postfix %s failed: status %d %s", rec->postfixes[i]->name ? rec->postfixes[i]->name : "?", (int)st, reason ? reason : "");
+                vm->hasThrown = 0;
+            }
+        }
+    }
+    if (rec->returnEt == 0x01) return;
+    if (rec->returnIsFloat) {
+        if (rec->returnEt == 0x0C) memcpy(frame->q[0], rec->result, 4);
+        else memcpy(frame->q[0], rec->result, 8);
+    } else {
+        memcpy(&frame->x[0], rec->result, 8);
+    }
+}
+
+void zsil_hook_report(int *outRecordCount, int *outCallCount) {
+    int calls = 0;
+    for (int i = 0; i < ZSIL_HOOK_STUB_COUNT; i++) {
+        ZsilHookRecord *rec = (ZsilHookRecord *)zsil_hook_records[i];
+        if (rec) calls += rec->callCount;
+    }
+    if (outRecordCount) *outRecordCount = gHookSlotCount;
+    if (outCallCount) *outCallCount = calls;
+}

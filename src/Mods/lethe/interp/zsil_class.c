@@ -353,7 +353,7 @@ ZsilStatus zsil_method_def_parse(ZsilVm *vm, ZsilMethodDef *def) {
         if (pStart >= 1 && pStart <= paramRows) {
             if (pEnd > paramRows + 1) pEnd = paramRows + 1;
             for (uint32_t p = pStart; p < pEnd; p++) {
-                uint32_t seq = zsil_meta_col_u32(m, ZSIL_T_PARAM, p, 0);
+                uint32_t seq = zsil_meta_col_u32(m, ZSIL_T_PARAM, p, 1);
                 if (seq >= 1 && (int)seq <= def->paramCount) {
                     def->paramNames[seq - 1] = zsil_meta_string(m, zsil_meta_col_u32(m, ZSIL_T_PARAM, p, 2));
                 }

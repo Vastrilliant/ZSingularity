@@ -79,6 +79,17 @@ typedef struct {
     } params[24];
 } ZsilHostSig;
 
+typedef struct ZsilHostMethodInfo {
+    int hasThis;
+    int paramCount;
+    uint8_t returnEt;
+    struct {
+        uint8_t et;
+        uint8_t byref;
+        const char *name;
+    } params[24];
+} ZsilHostMethodInfo;
+
 struct ZsilHost {
     void *user;
     void (*log)(void *user, int level, const char *message);
@@ -107,6 +118,8 @@ struct ZsilHost {
     uint32_t (*string_length)(void *user, void *obj);
     const uint16_t *(*string_chars)(void *user, void *obj);
     const char *(*class_name)(void *user, void *classHandle);
+    ZsilStatus (*find_method)(void *user, void *classHandle, const char *name, int paramCount, void **outHandle);
+    ZsilStatus (*describe_method)(void *user, void *methodHandle, ZsilHostMethodInfo *outInfo);
 };
 
 ZsilVm *zsil_vm_create(const ZsilHost *host);

@@ -2,6 +2,7 @@
 #import "IL2CppIntrospection.h"
 #import "ZTweakLog.h"
 #import "zsil_internal.h"
+#import "zsil_shims.h"
 
 #import <stdlib.h>
 #import <string.h>
@@ -533,6 +534,46 @@ static void hs_log(void *user, int level, const char *message) {
     ZLog(@"[Zsil:%d] %s", level, message ? message : "");
 }
 
+static void hs_plugin_log(int level, const char *message) {
+    (void)level;
+    ZLog(@"[LetheInterp] %s", message ? message : "");
+}
+
+static ZsilStatus hs_find_method(void *user, void *classHandle, const char *name, int paramCount, void **outHandle) {
+    (void)user;
+    if (!classHandle || !name || !outHandle) return ZSIL_ERR_ARG;
+    *outHandle = [IL2CppBridge methodInClass:classHandle name:name paramCount:paramCount];
+    return *outHandle ? ZSIL_OK : ZSIL_ERR_NOT_FOUND;
+}
+
+static ZsilStatus hs_describe_method(void *user, void *methodHandle, ZsilHostMethodInfo *outInfo) {
+    (void)user;
+    if (!methodHandle || !outInfo) return ZSIL_ERR_ARG;
+    memset(outInfo, 0, sizeof(*outInfo));
+    uint32_t flags = [IL2CppBridge flagsOfMethod:methodHandle];
+    outInfo->hasThis = (flags & 0x0010) == 0 ? 1 : 0;
+    int pc = (int)[IL2CppBridge paramCountOfMethod:methodHandle];
+    if (pc > 24) return ZSIL_ERR_UNSUPPORTED;
+    outInfo->paramCount = pc;
+    const void *retType = [IL2CppBridge returnTypeForMethod:methodHandle];
+    outInfo->returnEt = retType ? (uint8_t)[IL2CppBridge typeEnumOfType:retType] : 0x01;
+    for (int i = 0; i < pc; i++) {
+        const void *pt = [IL2CppBridge paramTypeForMethod:methodHandle index:(uint32_t)i];
+        if (!pt) return ZSIL_ERR_FORMAT;
+        int32_t et = [IL2CppBridge typeEnumOfType:pt];
+        BOOL byref = [IL2CppBridge isByRefType:pt];
+        if (et == 0x10 || et == 0x0F) {
+            const void *elem = [IL2CppBridge elementTypeOfType:pt];
+            et = elem ? [IL2CppBridge typeEnumOfType:elem] : 0x1C;
+            byref = YES;
+        }
+        outInfo->params[i].et = (uint8_t)et;
+        outInfo->params[i].byref = byref ? 1 : 0;
+        outInfo->params[i].name = [IL2CppBridge nameOfParamOfMethod:methodHandle index:(uint32_t)i];
+    }
+    return ZSIL_OK;
+}
+
 BOOL ZsilInstallIl2CppHost(ZsilVm *vm) {
     if (!vm) return NO;
     if (![IL2CppBridge resolveSymbols]) {
@@ -567,8 +608,11 @@ BOOL ZsilInstallIl2CppHost(ZsilVm *vm) {
     host.string_length = hs_string_length;
     host.string_chars = hs_string_chars;
     host.class_name = hs_class_name;
+    host.find_method = hs_find_method;
+    host.describe_method = hs_describe_method;
     vm->host = host;
     vm->hasHost = 1;
+    zsil_shims_set_logger(hs_plugin_log);
     ZLog(@"[LetheInterp] IL2CPP host installed");
     return YES;
 }

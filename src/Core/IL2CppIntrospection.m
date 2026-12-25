@@ -56,6 +56,8 @@ typedef void *(*il2cpp_array_addr_with_size_fn)(void *array, int32_t size, uintp
 typedef void *(*il2cpp_class_get_element_class_fn)(void *klass);
 typedef const char *(*il2cpp_class_get_name_fn)(void *klass);
 typedef void *(*il2cpp_class_from_system_type_fn)(void *type);
+typedef const char *(*il2cpp_method_get_param_name_fn)(const void *method, uint32_t index);
+typedef uint32_t (*il2cpp_method_get_flags_fn)(const void *method, uint32_t *iflags);
 
 typedef struct {
     uint32_t type_argc;
@@ -115,6 +117,8 @@ static il2cpp_array_addr_with_size_fn p_array_addr_with_size;
 static il2cpp_class_get_element_class_fn p_class_get_element_class;
 static il2cpp_class_get_name_fn p_class_get_name;
 static il2cpp_class_from_system_type_fn p_class_from_system_type;
+static il2cpp_method_get_param_name_fn p_method_get_param_name;
+static il2cpp_method_get_flags_fn p_method_get_flags;
 
 static BOOL g_resolved = NO;
 static BOOL g_resolveOk = NO;
@@ -179,6 +183,8 @@ static BOOL g_resolveOk = NO;
     p_class_get_element_class = (il2cpp_class_get_element_class_fn)dlsym(RTLD_DEFAULT, "il2cpp_class_get_element_class");
     p_class_get_name = (il2cpp_class_get_name_fn)dlsym(RTLD_DEFAULT, "il2cpp_class_get_name");
     p_class_from_system_type = (il2cpp_class_from_system_type_fn)dlsym(RTLD_DEFAULT, "il2cpp_class_from_system_type");
+    p_method_get_param_name = (il2cpp_method_get_param_name_fn)dlsym(RTLD_DEFAULT, "il2cpp_method_get_param_name");
+    p_method_get_flags = (il2cpp_method_get_flags_fn)dlsym(RTLD_DEFAULT, "il2cpp_method_get_flags");
 
     g_resolveOk = p_domain_get && p_domain_get_assemblies && p_assembly_get_image && p_image_get_name &&
                   p_class_from_name && p_class_get_method_from_name && p_runtime_invoke &&
@@ -448,6 +454,53 @@ static BOOL g_resolveOk = NO;
 + (const void *)returnTypeForMethod:(const void *)method {
     if (!method || !p_method_get_return_type) return NULL;
     return p_method_get_return_type(method);
+}
+
++ (uint32_t)flagsOfMethod:(const void *)method {
+    if (!method || !p_method_get_flags) return 0;
+    return p_method_get_flags(method, NULL);
+}
+
++ (void *)findMethodInClass:(void *)klass name:(const char *)name paramCount:(int)count {
+    return [self methodInClass:klass name:name paramCount:count];
+}
+
++ (const char *)nameOfParamOfMethod:(const void *)method index:(uint32_t)index {
+    if (!method || !p_method_get_param_name) return NULL;
+    return p_method_get_param_name(method, index);
+}
+
++ (BOOL)isByRefType:(const void *)type {
+    if (!type) return NO;
+    const uint8_t *bytes = (const uint8_t *)type;
+    if (bytes[10] == 0x10) return YES;
+    return ((bytes[11] >> 6) & 1) != 0;
+}
+
++ (const void *)elementTypeOfType:(const void *)type {
+    if (!type) return NULL;
+    int32_t et = [IL2CppBridge typeEnumOfType:type];
+    if (et != 0x10 && et != 0x0F) return NULL;
+    const void *elem = NULL;
+    memcpy(&elem, type, sizeof(elem));
+    return elem;
+}
+
++ (void *)methodInClass:(void *)klass name:(const char *)name paramCount:(int)count {
+    if (!klass || !name) return NULL;
+    if (count == 0 && p_class_get_method_from_name) {
+        void *direct = p_class_get_method_from_name(klass, name, 0);
+        if (direct) return direct;
+    }
+    void *iter = NULL;
+    const void *method;
+    while ((method = p_class_get_methods ? p_class_get_methods(klass, &iter) : NULL)) {
+        const char *mname = p_method_get_name ? p_method_get_name(method) : NULL;
+        if (!mname || strcmp(mname, name) != 0) continue;
+        if (count >= 0 && p_method_get_param_count && (int)p_method_get_param_count(method) != count) continue;
+        return (void *)method;
+    }
+    return NULL;
 }
 
 + (int32_t)typeEnumOfType:(const void *)type {

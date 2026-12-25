@@ -1,4 +1,5 @@
 #include "zsil_internal.h"
+#include "zsil_shims.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -279,8 +280,11 @@ ZsilStatus zsil_exec_method(ZsilVm *vm, ZsilMethodInst *inst, const ZsilValue *t
     vm->depth++;
     vm->steps++;
     ZsilStatus st = ZSIL_OK;
+    ZsilStatus shimStatus = ZSIL_OK;
     if (owner && owner->isDelegate && owner->kind != ZSIL_CLASS_HOST) {
         st = zsil_invoke_delegate(vm, inst, thisVal, args, argc, outRet);
+    } else if (zsil_shim_invoke(vm, inst, thisVal, args, argc, outRet, &shimStatus)) {
+        st = shimStatus;
     } else if (method->isHost) {
         st = zsil_host_invoke(vm, inst, thisVal, args, argc, outRet);
         if (st == ZSIL_ERR_NOT_FOUND || st == ZSIL_ERR_HOST) {

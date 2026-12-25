@@ -233,6 +233,8 @@ workflows:
             src/Mods/lethe/interp/zsil_vm.c \
             src/Mods/lethe/interp/zsil_exec.c \
             src/Mods/lethe/interp/zsil_builtins.c \
+            src/Mods/lethe/interp/zsil_hook.c \
+            src/Mods/lethe/interp/zsil_shims.c \
             src/Network/LetheAuth.m \
             src/Network/LetheRedirect.m \
             src/Network/PatchManifestNetwork.m \
