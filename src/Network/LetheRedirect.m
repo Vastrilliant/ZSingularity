@@ -277,6 +277,15 @@ static NSData *LRSteamLogin(NSDictionary *packet) {
     return [NSJSONSerialization dataWithJSONObject:@{@"parameters": parameters} options:0 error:nil];
 }
 
+static NSData *LRMatchPacketID(NSData *data, NSNumber *packetID) {
+    NSString *text = [[NSString alloc] initWithData:data ?: [NSData data] encoding:NSUTF8StringEncoding];
+    if (![packetID isKindOfClass:NSNumber.class] || !text.length) return data;
+    NSRegularExpression *pattern = [NSRegularExpression regularExpressionWithPattern:@"\"packetId\"\\s*:\\s*\\d+" options:0 error:nil];
+    NSString *replacement = [NSString stringWithFormat:@"\"packetId\":%lld", packetID.longLongValue];
+    return [[pattern stringByReplacingMatchesInString:text options:0 range:NSMakeRange(0, text.length) withTemplate:replacement]
+            dataUsingEncoding:NSUTF8StringEncoding];
+}
+
 @interface LRProtocol : NSURLProtocol
 @property (nonatomic, strong) NSURLSessionDataTask *task;
 @end
@@ -307,9 +316,11 @@ static NSData *LRSteamLogin(NSDictionary *packet) {
     }
 
     NSString *lower = path.lowercaseString;
+    NSNumber *packetID = nil;
     if (body.length) {
         NSDictionary *packet = [NSJSONSerialization JSONObjectWithData:body options:0 error:nil];
         if (![packet isKindOfClass:NSDictionary.class]) return [self fail:@"body is not a JSON object"];
+        packetID = packet[@"packetId"];
         if ([lower hasSuffix:@"/login/signinasgoogle"] || [lower hasSuffix:@"/login/signinasapple"]) {
             body = LRSteamLogin(packet);
             if (!body) return [self fail:@"no valid Lethe token, run /lethelogin"];
@@ -337,11 +348,16 @@ static NSData *LRSteamLogin(NSDictionary *packet) {
             }
             NSInteger status = ((NSHTTPURLResponse *)response).statusCode;
             ZLog(@"[Lethe] %@ -> %ld (%lu bytes)", path, (long)status, (unsigned long)data.length);
+            id answer = data.length ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+            NSData *safe = answer ? [NSJSONSerialization dataWithJSONObject:LRRedact(answer) options:0 error:nil] : nil;
+            NSString *text = [[NSString alloc] initWithData:safe ?: [NSData data] encoding:NSUTF8StringEncoding];
+            ZLog(@"[Lethe] %@ reply %@", path, safe ? [text substringToIndex:MIN(text.length, kLetheMaxBodyLog)] : @"not JSON");
+            NSData *patched = LRMatchPacketID(data, packetID);
             NSHTTPURLResponse *reply = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:status HTTPVersion:@"HTTP/1.1"
                 headerFields:@{@"Content-Type": response.MIMEType ?: @"application/json",
-                               @"Content-Length": @(data.length).stringValue}];
+                               @"Content-Length": @(patched.length).stringValue}];
             [self.client URLProtocol:self didReceiveResponse:reply cacheStoragePolicy:NSURLCacheStorageNotAllowed];
-            [self.client URLProtocol:self didLoadData:data ?: [NSData data]];
+            [self.client URLProtocol:self didLoadData:patched ?: [NSData data]];
             [self.client URLProtocolDidFinishLoading:self];
         });
         CFRunLoopWakeUp(loop);
