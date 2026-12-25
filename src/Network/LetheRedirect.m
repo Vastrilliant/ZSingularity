@@ -6,6 +6,7 @@
 #import "IL2CppIntrospection.h"
 
 #import <objc/runtime.h>
+#import <dlfcn.h>
 
 static NSString * const kLetheSettingsSection = @"network";
 static NSString * const kLetheLoggingKey = @"letheRequestLogging";
@@ -307,6 +308,79 @@ static NSData *LRSteamLogin(NSDictionary *packet) {
     return [NSJSONSerialization dataWithJSONObject:@{@"parameters": parameters} options:0 error:nil];
 }
 
+static NSNumber *LRPacketIDOfClass(void *klass) {
+    const void *getter = klass ? [IL2CppBridge methodOnClass:klass name:"get_PacketId" argCount:0] : NULL;
+    void *instance = getter ? [IL2CppBridge newObjectForClass:klass] : NULL;
+    if (!instance) return nil;
+    void *exception = NULL;
+    void *boxed = [IL2CppBridge invokeMethod:getter onInstance:instance args:NULL outException:&exception];
+    return boxed && !exception ? @(*(int64_t *)((uint8_t *)boxed + 0x10)) : nil;
+}
+
+static NSDictionary<NSNumber *, NSNumber *> *LRBuildPacketIDs(void) {
+    if (![IL2CppBridge resolveSymbols]) return nil;
+    void *(*domainGet)(void) = dlsym(RTLD_DEFAULT, "il2cpp_domain_get");
+    void **(*getAssemblies)(void *, size_t *) = dlsym(RTLD_DEFAULT, "il2cpp_domain_get_assemblies");
+    void *(*getImage)(void *) = dlsym(RTLD_DEFAULT, "il2cpp_assembly_get_image");
+    const char *(*imageName)(void *) = dlsym(RTLD_DEFAULT, "il2cpp_image_get_name");
+    size_t (*classCount)(void *) = dlsym(RTLD_DEFAULT, "il2cpp_image_get_class_count");
+    void *(*classAt)(void *, size_t) = dlsym(RTLD_DEFAULT, "il2cpp_image_get_class");
+    const char *(*className)(void *) = dlsym(RTLD_DEFAULT, "il2cpp_class_get_name");
+    void *(*classParent)(void *) = dlsym(RTLD_DEFAULT, "il2cpp_class_get_parent");
+    void *(*classType)(void *) = dlsym(RTLD_DEFAULT, "il2cpp_class_get_type");
+    char *(*typeName)(void *) = dlsym(RTLD_DEFAULT, "il2cpp_type_get_name");
+    void (*release)(void *) = dlsym(RTLD_DEFAULT, "il2cpp_free");
+    if (!domainGet || !getAssemblies || !getImage || !imageName || !classCount || !classAt || !className || !classParent || !classType || !typeName) {
+        ZLog(@"[Lethe] packet IDs: il2cpp symbols missing");
+        return nil;
+    }
+
+    size_t assemblyCount = 0;
+    void **assemblies = getAssemblies(domainGet(), &assemblyCount);
+    NSMutableDictionary<NSString *, NSValue *> *classes = [NSMutableDictionary dictionary];
+    NSMutableArray<NSArray<NSString *> *> *schemas = [NSMutableArray array];
+    for (size_t i = 0; i < assemblyCount; i++) {
+        void *image = getImage(assemblies[i]);
+        if (!strstr(imageName(image), "Assembly-CSharp")) continue;
+        size_t count = classCount(image);
+        for (size_t j = 0; j < count; j++) {
+            void *klass = classAt(image, j);
+            classes[@(className(klass))] = [NSValue valueWithPointer:klass];
+            void *parent = classParent(klass);
+            if (!parent || strncmp(className(parent), "BOKKFJBBMAN", 11) != 0) continue;
+            char *name = typeName(classType(parent));
+            if (!name) continue;
+            NSArray<NSString *> *parts = [@(name) componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"<,> "]];
+            if (release) release(name);
+            NSArray<NSString *> *filled = [parts filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"length > 0"]];
+            if (filled.count == 3) [schemas addObject:@[filled[1], filled[2]]];
+        }
+    }
+
+    NSMutableDictionary<NSNumber *, NSNumber *> *ids = [NSMutableDictionary dictionary];
+    for (NSArray<NSString *> *schema in schemas) {
+        NSNumber *request = LRPacketIDOfClass(classes[[schema[0] componentsSeparatedByString:@"."].lastObject].pointerValue);
+        NSNumber *response = LRPacketIDOfClass(classes[[schema[1] componentsSeparatedByString:@"."].lastObject].pointerValue);
+        if (!request || !response) continue;
+        if (ids[request] && ![ids[request] isEqual:response]) ZLog(@"[Lethe] packet IDs: request %@ is ambiguous", request);
+        ids[request] = response;
+    }
+    ZLog(@"[Lethe] packet IDs: %lu schemas, %lu mapped", (unsigned long)schemas.count, (unsigned long)ids.count);
+    return ids;
+}
+
+static NSNumber *LRResponsePacketID(NSNumber *requestID) {
+    if (![requestID isKindOfClass:NSNumber.class]) return nil;
+    __block NSNumber *responseID = nil;
+    dispatch_sync(dispatch_get_main_queue(), ^{
+        static NSDictionary<NSNumber *, NSNumber *> *ids;
+        if (!ids.count) ids = LRBuildPacketIDs();
+        responseID = ids[requestID];
+    });
+    ZLog(@"[Lethe] packet ID %@ -> %@", requestID, responseID ?: @"unknown");
+    return responseID;
+}
+
 static NSData *LRMatchPacketID(NSData *data, NSNumber *packetID) {
     NSString *text = [[NSString alloc] initWithData:data ?: [NSData data] encoding:NSUTF8StringEncoding];
     if (![packetID isKindOfClass:NSNumber.class] || !text.length) return data;
@@ -368,6 +442,7 @@ static NSData *LRMatchPacketID(NSData *data, NSNumber *packetID) {
     outgoing.HTTPBody = body;
     if (body.length) [outgoing setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
 
+    NSNumber *responseID = LRResponsePacketID(packetID);
     CFRunLoopRef loop = (CFRunLoopRef)CFRetain(CFRunLoopGetCurrent());
     self.task = [NSURLSession.sharedSession dataTaskWithRequest:outgoing completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
         CFRunLoopPerformBlock(loop, kCFRunLoopCommonModes, ^{
@@ -382,7 +457,7 @@ static NSData *LRMatchPacketID(NSData *data, NSNumber *packetID) {
             NSData *safe = answer ? [NSJSONSerialization dataWithJSONObject:LRRedact(answer) options:0 error:nil] : nil;
             NSString *text = [[NSString alloc] initWithData:safe ?: [NSData data] encoding:NSUTF8StringEncoding];
             ZLog(@"[Lethe] %@ reply %@", path, safe ? [text substringToIndex:MIN(text.length, kLetheMaxBodyLog)] : @"not JSON");
-            NSData *patched = LRMatchPacketID(data, packetID);
+            NSData *patched = LRMatchPacketID(data, responseID);
             NSHTTPURLResponse *reply = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:status HTTPVersion:@"HTTP/1.1"
                 headerFields:@{@"Content-Type": response.MIMEType ?: @"application/json",
                                @"Content-Length": @(patched.length).stringValue}];
