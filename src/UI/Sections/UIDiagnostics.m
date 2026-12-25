@@ -486,6 +486,7 @@ static NSArray<NSDictionary<NSString *, NSString *> *> *zs_syslog_commands(void)
         @{@"name": @"/patchbinary", @"desc": @"Patch the app's UnityFramework (LiveContainer)"},
         @{@"name": @"/createlogos", @"desc": @"Pack a logo folder or zip into a .zs"},
         @{@"name": @"/lethe", @"desc": @"Toggle Lethe request logging"},
+        @{@"name": @"/lethemode", @"desc": @"Toggle Lethe Mode (after restart)"},
         @{@"name": @"/keepalive", @"desc": @"Toggle Keep Alive"},
         @{@"name": @"/memlog", @"desc": @"Start the RamBypass allocation profiler"},
         @{@"name": @"/reload", @"desc": @"Reload a bundle's textures: /reload CAB-XXXXX"},
@@ -744,6 +745,10 @@ static BOOL zs_syslog_command_takes_arguments(NSString *name) {
         BOOL enabled = !LetheRedirect.isLoggingEnabled;
         [LetheRedirect setLoggingEnabled:enabled];
         [self zs_showSyslogToastWithText:enabled ? @"Lethe logging on, restart to capture startup" : @"Lethe logging off"];
+    } else if ([name isEqualToString:@"/lethemode"]) {
+        BOOL requested = !LetheRedirect.isModeRequested;
+        [LetheRedirect setModeRequested:requested];
+        [self zs_showSyslogToastWithText:requested ? @"Lethe Mode on after restart" : @"Lethe Mode off after restart"];
     } else if ([name isEqualToString:@"/keepalive"]) {
         [self toggleKeepAliveTapped];
         [self zs_showSyslogToastWithText:self.keepAliveEnabled ? @"Keep Alive enabled" : @"Keep Alive disabled"];

@@ -8,9 +8,12 @@
 
 static NSString * const kLetheSettingsSection = @"network";
 static NSString * const kLetheLoggingKey = @"letheRequestLogging";
+static NSString * const kLetheModeKey = @"letheMode";
+static NSString * const kLetheServerHost = @"api.lethelc.site";
 static const NSUInteger kLetheMaxBodyLog = 1500;
 
 static BOOL gLetheLogging;
+static BOOL gLetheMode;
 static IMP gOrigData;
 static IMP gOrigDataCompletion;
 static IMP gOrigUploadData;
@@ -42,6 +45,54 @@ static id LRRedact(id value) {
         return result;
     }
     return value;
+}
+
+static BOOL LRHostIsUnder(NSString *host, NSString *domain) {
+    return [host isEqualToString:domain] || [host hasSuffix:[@"." stringByAppendingString:domain]];
+}
+
+static BOOL LRIsAPIHost(NSString *host) {
+    return LRHostIsUnder(host, @"limbuscompanyapi.com") || LRHostIsUnder(host, @"limbuscompanyapi-2.com");
+}
+
+static BOOL LRIsAssetRequest(NSURLRequest *request) {
+    NSString *method = request.HTTPMethod.uppercaseString ?: @"GET";
+    return LRHostIsUnder(request.URL.host.lowercaseString ?: @"", @"limbuscompanycdn.org") &&
+           ([method isEqualToString:@"GET"] || [method isEqualToString:@"HEAD"]) &&
+           !request.HTTPBody && !request.HTTPBodyStream;
+}
+
+static BOOL LRIsOfficialRequest(NSURLRequest *request) {
+    NSString *host = request.URL.host.lowercaseString ?: @"";
+    return LRContainsAny(host, @[@"limbus", @"projectmoon"]) && !LRIsAssetRequest(request);
+}
+
+static NSURLRequest *LRRoute(NSURLRequest *request, BOOL *blocked) {
+    if (blocked) *blocked = NO;
+    if (!gLetheMode || ![request isKindOfClass:NSURLRequest.class] || !LRIsOfficialRequest(request)) return request;
+
+    NSString *host = request.URL.host.lowercaseString;
+    NSString *path = request.URL.path ?: @"";
+    BOOL drop = !LRIsAPIHost(host) ||
+                [path.lowercaseString containsString:@"/login/signinas"] ||
+                [request valueForHTTPHeaderField:@"Content-Encrypted"] != nil;
+
+    NSMutableURLRequest *routed = [request mutableCopy];
+    if (drop) {
+        routed.URL = [NSURL URLWithString:@"https://blocked.invalid/"];
+        routed.allHTTPHeaderFields = @{};
+        routed.HTTPBody = nil;
+        if (blocked) *blocked = YES;
+    } else {
+        NSURLComponents *components = [NSURLComponents componentsWithURL:request.URL resolvingAgainstBaseURL:YES];
+        components.scheme = @"https";
+        components.host = kLetheServerHost;
+        components.port = nil;
+        routed.URL = components.URL;
+        [routed setValue:nil forHTTPHeaderField:@"Host"];
+    }
+    ZLog(@"[Lethe] %@ %@%@", drop ? @"blocked" : @"redirected", host, path);
+    return routed;
 }
 
 static NSData *LRDecrypt(NSString *base64, int64_t timestamp) {
@@ -144,57 +195,146 @@ static void LRLogRequest(NSString *creator, NSURLRequest *request, NSData *uploa
 
 static id LRData(id self, SEL _cmd, NSURLRequest *request) {
     LRLogRequest(@"data", request, nil);
-    return ((id (*)(id, SEL, NSURLRequest *))gOrigData)(self, _cmd, request);
+    return ((id (*)(id, SEL, NSURLRequest *))gOrigData)(self, _cmd, LRRoute(request, NULL));
 }
 
 static id LRDataCompletion(id self, SEL _cmd, NSURLRequest *request, id completion) {
     LRLogRequest(@"data+completion", request, nil);
-    return ((id (*)(id, SEL, NSURLRequest *, id))gOrigDataCompletion)(self, _cmd, request, completion);
+    return ((id (*)(id, SEL, NSURLRequest *, id))gOrigDataCompletion)(self, _cmd, LRRoute(request, NULL), completion);
 }
 
 static id LRUploadData(id self, SEL _cmd, NSURLRequest *request, NSData *data) {
     LRLogRequest(@"upload:fromData", request, data);
-    return ((id (*)(id, SEL, NSURLRequest *, NSData *))gOrigUploadData)(self, _cmd, request, data);
+    BOOL blocked = NO;
+    NSURLRequest *routed = LRRoute(request, &blocked);
+    return ((id (*)(id, SEL, NSURLRequest *, NSData *))gOrigUploadData)(self, _cmd, routed, blocked ? [NSData data] : data);
 }
 
 static id LRUploadFile(id self, SEL _cmd, NSURLRequest *request, NSURL *file) {
     LRLogRequest(@"upload:fromFile", request, nil);
-    return ((id (*)(id, SEL, NSURLRequest *, NSURL *))gOrigUploadFile)(self, _cmd, request, file);
+    BOOL blocked = NO;
+    NSURLRequest *routed = LRRoute(request, &blocked);
+    if (blocked) {
+        return ((id (*)(id, SEL, NSURLRequest *, NSData *))gOrigUploadData)(self, @selector(uploadTaskWithRequest:fromData:), routed, [NSData data]);
+    }
+    return ((id (*)(id, SEL, NSURLRequest *, NSURL *))gOrigUploadFile)(self, _cmd, routed, file);
 }
 
 static id LRUploadStream(id self, SEL _cmd, NSURLRequest *request) {
     LRLogRequest(@"upload:streamed", request, nil);
-    return ((id (*)(id, SEL, NSURLRequest *))gOrigUploadStream)(self, _cmd, request);
+    return ((id (*)(id, SEL, NSURLRequest *))gOrigUploadStream)(self, _cmd, LRRoute(request, NULL));
+}
+
+static void LRGateTaskClass(Class cls, NSMutableSet<NSValue *> *gated) {
+    Method method = class_getInstanceMethod(cls, @selector(resume));
+    if (!method) return;
+    NSValue *key = [NSValue valueWithPointer:method];
+    if ([gated containsObject:key]) return;
+    [gated addObject:key];
+
+    IMP original = method_getImplementation(method);
+    method_setImplementation(method, imp_implementationWithBlock(^(NSURLSessionTask *task) {
+        NSURLRequest *request = task.currentRequest;
+        if (gLetheMode && request && LRIsOfficialRequest(request)) {
+            ZLog(@"[Lethe] cancelled %@%@", request.URL.host, request.URL.path);
+            [task cancel];
+        }
+        ((void (*)(id, SEL))original)(task, @selector(resume));
+    }));
 }
 
 static void LRInstall(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         gDecryptedPaths = [NSMutableSet set];
-        NSURLSession *probe = [NSURLSession sessionWithConfiguration:NSURLSessionConfiguration.defaultSessionConfiguration];
+        NSURLSession *probe = [NSURLSession sessionWithConfiguration:NSURLSessionConfiguration.ephemeralSessionConfiguration];
         Class cls = object_getClass(probe);
         zs_hook_swizzle_instance(cls, @selector(dataTaskWithRequest:), (IMP)LRData, &gOrigData);
         zs_hook_swizzle_instance(cls, @selector(dataTaskWithRequest:completionHandler:), (IMP)LRDataCompletion, &gOrigDataCompletion);
         zs_hook_swizzle_instance(cls, @selector(uploadTaskWithRequest:fromData:), (IMP)LRUploadData, &gOrigUploadData);
         zs_hook_swizzle_instance(cls, @selector(uploadTaskWithRequest:fromFile:), (IMP)LRUploadFile, &gOrigUploadFile);
         zs_hook_swizzle_instance(cls, @selector(uploadTaskWithStreamedRequest:), (IMP)LRUploadStream, &gOrigUploadStream);
+
+        NSURL *url = [NSURL URLWithString:@"https://blocked.invalid/"];
+        NSURLSessionTask *data = [probe dataTaskWithURL:url];
+        NSURLSessionTask *upload = [probe uploadTaskWithStreamedRequest:[NSURLRequest requestWithURL:url]];
+        NSURLSessionTask *download = [probe downloadTaskWithURL:url];
+        NSMutableSet<NSValue *> *gated = [NSMutableSet set];
+        for (NSURLSessionTask *task in @[data, upload, download]) LRGateTaskClass(object_getClass(task), gated);
         [probe invalidateAndCancel];
-        ZLog(@"[Lethe] request logging installed on %@", NSStringFromClass(cls));
+        ZLog(@"[Lethe] hooks installed on %@ (mode=%d logging=%d)", NSStringFromClass(cls), gLetheMode, gLetheLogging);
     });
+}
+
+static NSURL *LRProfileURL(NSString *name) {
+    NSURL *support = [NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject;
+    NSURL *directory = [support URLByAppendingPathComponent:@"ZSLethe" isDirectory:YES];
+    [NSFileManager.defaultManager createDirectoryAtURL:directory withIntermediateDirectories:YES attributes:nil error:nil];
+    return [directory URLByAppendingPathComponent:name];
+}
+
+static BOOL LRApplyProfile(BOOL requested) {
+    NSURL *officialURL = LRProfileURL(@"official.plist");
+    NSURL *letheURL = LRProfileURL(@"lethe.plist");
+    BOOL active = [NSFileManager.defaultManager fileExistsAtPath:officialURL.path];
+    if (requested == active) return active;
+
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    NSString *domain = NSBundle.mainBundle.bundleIdentifier;
+    NSDictionary *current = [defaults persistentDomainForName:domain] ?: @{};
+    NSError *error = nil;
+
+    if (requested) {
+        if (![current writeToURL:officialURL error:&error]) {
+            ZLog(@"[Lethe] backup failed, mode stays off: %@", error);
+            return NO;
+        }
+        [defaults setPersistentDomain:[NSDictionary dictionaryWithContentsOfURL:letheURL] ?: current forName:domain];
+    } else {
+        NSDictionary *official = [NSDictionary dictionaryWithContentsOfURL:officialURL];
+        if (!official || ![current writeToURL:letheURL error:&error]) {
+            ZLog(@"[Lethe] restore failed, mode stays on: %@", error);
+            return YES;
+        }
+        [defaults setPersistentDomain:official forName:domain];
+    }
+    [defaults synchronize];
+    if (!requested) [NSFileManager.defaultManager removeItemAtURL:officialURL error:nil];
+    return requested;
+}
+
+static BOOL LRSetting(NSString *key) {
+    return [zs_settings_section(kLetheSettingsSection)[key] boolValue];
+}
+
+static void LRStoreSetting(NSString *key, BOOL value) {
+    NSMutableDictionary *section = [zs_settings_section(kLetheSettingsSection) mutableCopy] ?: [NSMutableDictionary new];
+    section[key] = @(value);
+    zs_write_settings_section(kLetheSettingsSection, section);
 }
 
 @implementation LetheRedirect
 
 + (BOOL)isLoggingEnabled {
-    return [zs_settings_section(kLetheSettingsSection)[kLetheLoggingKey] boolValue];
+    return LRSetting(kLetheLoggingKey);
 }
 
 + (void)setLoggingEnabled:(BOOL)enabled {
-    NSMutableDictionary *section = [zs_settings_section(kLetheSettingsSection) mutableCopy] ?: [NSMutableDictionary new];
-    section[kLetheLoggingKey] = @(enabled);
-    zs_write_settings_section(kLetheSettingsSection, section);
+    LRStoreSetting(kLetheLoggingKey, enabled);
     gLetheLogging = enabled;
     if (enabled) LRInstall();
+}
+
++ (BOOL)isModeRequested {
+    return LRSetting(kLetheModeKey);
+}
+
++ (void)setModeRequested:(BOOL)requested {
+    LRStoreSetting(kLetheModeKey, requested);
+}
+
++ (BOOL)isModeActive {
+    return gLetheMode;
 }
 
 @end
@@ -202,6 +342,11 @@ static void LRInstall(void) {
 __attribute__((constructor)) static void LRBootstrap(void) {
     @autoreleasepool {
         gLetheLogging = [LetheRedirect isLoggingEnabled];
-        if (gLetheLogging) LRInstall();
+        gLetheMode = LRApplyProfile([LetheRedirect isModeRequested]);
+        if (gLetheLogging || gLetheMode) LRInstall();
+        if (gLetheMode) {
+            NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+            ZLog(@"[Lethe] Documents: %@", [[NSFileManager.defaultManager contentsOfDirectoryAtPath:documents error:nil] componentsJoinedByString:@", "]);
+        }
     }
 }
