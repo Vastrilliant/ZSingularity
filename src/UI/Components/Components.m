@@ -3329,7 +3329,7 @@ NSAttributedString *zs_make_title_string(CGFloat restSize, CGFloat emphasizedSiz
     return title;
 }
 
-static const CGFloat kZSLetheLockupTitleWidth = 117;
+static const CGFloat kZSLetheLockupTitleWidth = 140;
 static const CGFloat kZSLetheLockupCapHeight = 10;
 static const CGFloat kZSLetheLockupRoseSize = 22;
 static const CGFloat kZSLetheLockupCrossSize = 12;
@@ -3397,7 +3397,7 @@ static UIView *zs_make_lethe_shape_view(UIBezierPath *path, CGSize size, UIColor
     return view;
 }
 
-static UILayoutGuide *zs_add_lethe_lockup(UIView *container, UILabel *headerLabel) {
+static NSLayoutXAxisAnchor *zs_add_lethe_lockup(UIView *container, UILabel *headerLabel) {
     CGFloat crossSize = kZSLetheLockupCrossSize;
     UIBezierPath *crossPath = [UIBezierPath bezierPath];
     [crossPath moveToPoint:CGPointZero];
@@ -3424,14 +3424,9 @@ static UILayoutGuide *zs_add_lethe_lockup(UIView *container, UILabel *headerLabe
     [container addSubview:rose];
     [container addSubview:wordmark];
 
-    UILayoutGuide *lockup = [[UILayoutGuide alloc] init];
-    [container addLayoutGuide:lockup];
+    [headerLabel setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
 
     [NSLayoutConstraint activateConstraints:@[
-        [lockup.leadingAnchor constraintEqualToAnchor:headerLabel.leadingAnchor],
-        [lockup.trailingAnchor constraintEqualToAnchor:wordmark.trailingAnchor],
-        [lockup.centerXAnchor constraintEqualToAnchor:container.centerXAnchor constant:kZSSectionIndexReservedWidth / 2],
-
         [cross.leadingAnchor constraintEqualToAnchor:headerLabel.trailingAnchor constant:6],
         [cross.centerYAnchor constraintEqualToAnchor:headerLabel.centerYAnchor],
 
@@ -3443,7 +3438,7 @@ static UILayoutGuide *zs_add_lethe_lockup(UIView *container, UILabel *headerLabe
         [wordmark.leadingAnchor constraintEqualToAnchor:rose.trailingAnchor constant:6],
         [wordmark.centerYAnchor constraintEqualToAnchor:headerLabel.centerYAnchor],
     ]];
-    return lockup;
+    return wordmark.trailingAnchor;
 }
 
 static void zs_style_title_header_label(UILabel *label) {
@@ -3619,13 +3614,13 @@ UIView *zs_make_title_block(void) {
     objc_setAssociatedObject(container, @"zs_update_label", updateLabel, OBJC_ASSOCIATION_RETAIN);
 
     BOOL lethe = LetheRedirect.isModeActive;
-    UILayoutGuide *lockup = lethe ? zs_add_lethe_lockup(container, headerLabel) : nil;
-    NSLayoutXAxisAnchor *logoTrailingAnchor = lethe ? lockup.trailingAnchor : headerLabel.trailingAnchor;
+    NSLayoutXAxisAnchor *logoTrailingAnchor = lethe ? zs_add_lethe_lockup(container, headerLabel) : headerLabel.trailingAnchor;
     CGFloat logoChevronWidth = lethe ? 22 : 28;
     CGFloat logoChevronSpacing = lethe ? 0 : 2;
 
     [NSLayoutConstraint activateConstraints:@[
         [headerLabel.topAnchor constraintEqualToAnchor:container.topAnchor],
+        [headerLabel.leadingAnchor constraintEqualToAnchor:container.leadingAnchor],
 
         [logoChevron.widthAnchor constraintEqualToConstant:logoChevronWidth],
         [logoChevron.heightAnchor constraintEqualToConstant:28],
@@ -3649,10 +3644,7 @@ UIView *zs_make_title_block(void) {
     ]];
 
     if (!lethe) {
-        [NSLayoutConstraint activateConstraints:@[
-            [headerLabel.leadingAnchor constraintEqualToAnchor:container.leadingAnchor],
-            [headerLabel.trailingAnchor constraintLessThanOrEqualToAnchor:logoChevron.leadingAnchor constant:-2],
-        ]];
+        [headerLabel.trailingAnchor constraintLessThanOrEqualToAnchor:logoChevron.leadingAnchor constant:-2].active = YES;
     }
 
     zs_apply_logo_install_state(container, NO);
