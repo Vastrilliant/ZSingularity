@@ -1,5 +1,6 @@
 #import "LetheRedirect.h"
 #import "LetheAuth.h"
+#import "LetheMods.h"
 #import "ZTweakLog.h"
 #import "Engine.h"
 #import "Hook.h"
@@ -421,10 +422,15 @@ static NSData *LRMatchPacketID(NSData *data, NSNumber *packetID) {
 
     NSString *lower = path.lowercaseString;
     NSNumber *packetID = nil;
+    NSDictionary *userAuth = nil;
     if (body.length) {
         NSDictionary *packet = [NSJSONSerialization JSONObjectWithData:body options:0 error:nil];
         if (![packet isKindOfClass:NSDictionary.class]) return [self fail:@"body is not a JSON object"];
         packetID = packet[@"packetId"];
+        NSDictionary *auth = packet[@"userAuth"];
+        if ([auth isKindOfClass:NSDictionary.class] && [auth[@"authCode"] isKindOfClass:NSString.class] && [auth[@"authCode"] length]) {
+            userAuth = auth;
+        }
         if ([lower hasSuffix:@"/login/signinasgoogle"] || [lower hasSuffix:@"/login/signinasapple"] || [lower hasSuffix:@"/login/signinasguest"]) {
             body = LRSteamLogin(packet);
             if (!body) return [self fail:@"no valid Lethe token, run /lethelogin"];
@@ -448,6 +454,7 @@ static NSData *LRMatchPacketID(NSData *data, NSNumber *packetID) {
         CFRunLoopPerformBlock(loop, kCFRunLoopCommonModes, ^{
             if (self.task.state == NSURLSessionTaskStateCanceling) return;
             if (error) {
+                if (error.code == NSURLErrorCancelled) return;
                 [self fail:error.localizedDescription];
                 return;
             }
@@ -468,7 +475,12 @@ static NSData *LRMatchPacketID(NSData *data, NSNumber *packetID) {
         CFRunLoopWakeUp(loop);
         CFRelease(loop);
     }];
-    [self.task resume];
+    NSURLSessionDataTask *task = self.task;
+    if (userAuth) {
+        [LetheMods syncWithUserAuth:userAuth completion:^{ [task resume]; }];
+    } else {
+        [task resume];
+    }
 }
 
 - (void)stopLoading {

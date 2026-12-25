@@ -1,3 +1,4 @@
+#import "UILethe.h"
 #import "UIInternal.h"
 #import "Hook.h"
 
@@ -1946,7 +1947,10 @@ static const CGFloat kZSSyslogConsoleHeight = 180;
     if (LetheRedirect.isModeActive) {
         [self.pendingSectionBuilders addObject:^{
         zs_add_section_header(self.stack, @"Lethe", self);
-        [self.stack addArrangedSubview:[self zs_makeLetheSettingsCard]];
+        UIView *letheCard = [self zs_makeLetheSettingsCard];
+        [self.stack addArrangedSubview:letheCard];
+        [self.stack setCustomSpacing:8 afterView:letheCard];
+        [self.stack addArrangedSubview:[[ZSLetheModsView alloc] initWithFrame:CGRectZero]];
         }];
     }
 
