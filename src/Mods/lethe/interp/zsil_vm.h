@@ -120,6 +120,7 @@ struct ZsilHost {
     const char *(*class_name)(void *user, void *classHandle);
     ZsilStatus (*find_method)(void *user, void *classHandle, const char *name, int paramCount, void **outHandle);
     ZsilStatus (*describe_method)(void *user, void *methodHandle, ZsilHostMethodInfo *outInfo);
+    int (*patch_vtable)(void *user, void *baseClassHandle, void *methodHandle, void *replacement, void **outOriginal);
 };
 
 ZsilVm *zsil_vm_create(const ZsilHost *host);

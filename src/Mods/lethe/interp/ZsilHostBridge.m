@@ -574,6 +574,14 @@ static ZsilStatus hs_describe_method(void *user, void *methodHandle, ZsilHostMet
     return ZSIL_OK;
 }
 
+static int hs_patch_vtable(void *user, void *baseClassHandle, void *methodHandle, void *replacement, void **outOriginal) {
+    (void)user;
+    if (!baseClassHandle || !methodHandle || !replacement) return 0;
+    int patched = [IL2CppBridge patchVtableOfClass:baseClassHandle method:methodHandle replacement:replacement];
+    if (patched > 0 && outOriginal) *outOriginal = [IL2CppBridge nativeFunctionPointerForMethod:methodHandle];
+    return patched;
+}
+
 BOOL ZsilInstallIl2CppHost(ZsilVm *vm) {
     if (!vm) return NO;
     if (![IL2CppBridge resolveSymbols]) {

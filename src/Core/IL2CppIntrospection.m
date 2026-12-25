@@ -510,6 +510,36 @@ static BOOL g_resolveOk = NO;
     return p_type_get_type(type);
 }
 
++ (int)patchVtableOfClass:(void *)baseClass method:(void *)method replacement:(void *)replacement {
+    if (!baseClass || !method || !replacement) return 0;
+    extern BOOL zs_hook_il2cpp_virtual(void *klass, const void *method, void *replacement, void **original);
+    void *(*domainGet)(void) = (void *(*)(void))dlsym(RTLD_DEFAULT, "il2cpp_domain_get");
+    void **(*getAssemblies)(void *, size_t *) = (void **(*)(void *, size_t *))dlsym(RTLD_DEFAULT, "il2cpp_domain_get_assemblies");
+    void *(*getImage)(void *) = (void *(*)(void *))dlsym(RTLD_DEFAULT, "il2cpp_assembly_get_image");
+    size_t (*classCount)(void *) = (size_t (*)(void *))dlsym(RTLD_DEFAULT, "il2cpp_image_get_class_count");
+    void *(*classAt)(void *, size_t) = (void *(*)(void *, size_t))dlsym(RTLD_DEFAULT, "il2cpp_image_get_class");
+    int32_t (*assignable)(void *, void *) = (int32_t (*)(void *, void *))dlsym(RTLD_DEFAULT, "il2cpp_class_is_assignable_from");
+    if (!domainGet || !getAssemblies || !getImage || !classCount || !classAt || !assignable) return 0;
+    void *domain = domainGet();
+    if (!domain) return 0;
+    size_t assemblyCount = 0;
+    void **assemblies = getAssemblies(domain, &assemblyCount);
+    if (!assemblies) return 0;
+    int patched = 0;
+    for (size_t i = 0; i < assemblyCount; i++) {
+        void *image = getImage(assemblies[i]);
+        if (!image) continue;
+        size_t count = classCount(image);
+        for (size_t j = 0; j < count; j++) {
+            void *klass = classAt(image, j);
+            if (!klass) continue;
+            if (!assignable(baseClass, klass)) continue;
+            if (zs_hook_il2cpp_virtual(klass, method, replacement, NULL)) patched++;
+        }
+    }
+    return patched;
+}
+
 + (void *)unboxObject:(void *)obj {
     if (!obj || !p_object_unbox) return NULL;
     return p_object_unbox(obj);

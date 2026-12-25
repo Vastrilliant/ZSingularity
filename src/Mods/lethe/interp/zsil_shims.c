@@ -437,7 +437,7 @@ int zsil_harmony_patch_all(ZsilVm *vm) {
             continue;
         }
         if (zsil_hook_is_patched(methodHandle)) continue;
-        if (zsil_hook_install(vm, methodHandle, label, g->prefixes, g->prefixCount, g->postfixes, g->postfixCount)) {
+        if (zsil_hook_install(vm, methodHandle, targetCls->hostHandle, label, g->prefixes, g->prefixCount, g->postfixes, g->postfixCount)) {
             patched++;
             zsil_shims_log(1, "Harmony patched %s (%d prefix, %d postfix)", label, g->prefixCount, g->postfixCount);
         } else {

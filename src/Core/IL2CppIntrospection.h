@@ -81,6 +81,7 @@ NS_ASSUME_NONNULL_BEGIN
 + (const void *)returnTypeForMethod:(const void *)method;
 + (uint32_t)flagsOfMethod:(const void *)method;
 + (void *)findMethodInClass:(void *)klass name:(const char *)name paramCount:(int)count;
++ (int)patchVtableOfClass:(void *)baseClass method:(void *)method replacement:(void *)replacement;
 + (const char *)nameOfParamOfMethod:(const void *)method index:(uint32_t)index;
 + (BOOL)isByRefType:(const void *)type;
 + (const void *)elementTypeOfType:(const void *)type;
