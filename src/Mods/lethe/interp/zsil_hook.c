@@ -5,14 +5,26 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(__APPLE__) && defined(__aarch64__)
+#include <libkern/OSCacheControl.h>
+#include <mach/mach.h>
+#include <pthread.h>
+#include <sys/mman.h>
+#endif
+
 static ZsilHookInstallerFn gSiteInstaller;
 static ZsilHookInstallerFn gPointerInstaller;
+static ZsilHookInstallerFn gInlineInstaller;
 
 void *zsil_hook_records[ZSIL_HOOK_STUB_COUNT];
 
 void zsil_hook_set_installers(ZsilHookInstallerFn siteInstaller, ZsilHookInstallerFn pointerInstaller) {
     gSiteInstaller = siteInstaller;
     gPointerInstaller = pointerInstaller;
+}
+
+void zsil_hook_set_inline_installer(ZsilHookInstallerFn inlineInstaller) {
+    gInlineInstaller = inlineInstaller;
 }
 
 int zsil_hook_is_patched(void *methodInfo) {
@@ -177,9 +189,188 @@ static int hook_is_float(uint8_t et) {
     return et == 0x0C || et == 0x0D;
 }
 
+static int64_t hook_sign_extend(uint64_t value, int bits) {
+    uint64_t m = 1ULL << (bits - 1);
+    return (int64_t)((value ^ m) - m);
+}
+
+int zsil_a64_relocate_insn(uint32_t in, uint64_t from, uint64_t to, uint32_t *out) {
+    if (!out) return 0;
+    if ((in & 0x7C000000u) == 0x14000000u) {
+        int64_t off = hook_sign_extend(in & 0x03FFFFFFu, 26) * 4;
+        int64_t dest = (int64_t)from + off;
+        int64_t newOff = dest - (int64_t)to;
+        if (newOff < -(1LL << 27) || newOff >= (1LL << 27) || (newOff & 3)) return 0;
+        *out = (in & 0xFC000000u) | ((uint32_t)(newOff >> 2) & 0x03FFFFFFu);
+        return 1;
+    }
+    if ((in & 0xFF000010u) == 0x54000000u) {
+        int64_t off = hook_sign_extend((in >> 5) & 0x7FFFFu, 19) * 4;
+        int64_t dest = (int64_t)from + off;
+        int64_t newOff = dest - (int64_t)to;
+        if (newOff < -(1LL << 20) || newOff >= (1LL << 20) || (newOff & 3)) return 0;
+        *out = (in & 0xFF00001Fu) | (((uint32_t)(newOff >> 2) & 0x7FFFFu) << 5);
+        return 1;
+    }
+    if ((in & 0x7E000000u) == 0x34000000u) {
+        int64_t off = hook_sign_extend((in >> 5) & 0x7FFFFu, 19) * 4;
+        int64_t dest = (int64_t)from + off;
+        int64_t newOff = dest - (int64_t)to;
+        if (newOff < -(1LL << 20) || newOff >= (1LL << 20) || (newOff & 3)) return 0;
+        *out = (in & 0xFF00001Fu) | (((uint32_t)(newOff >> 2) & 0x7FFFFu) << 5);
+        return 1;
+    }
+    if ((in & 0x7E000000u) == 0x36000000u) {
+        int64_t off = hook_sign_extend((in >> 5) & 0x3FFFu, 14) * 4;
+        int64_t dest = (int64_t)from + off;
+        int64_t newOff = dest - (int64_t)to;
+        if (newOff < -(1LL << 15) || newOff >= (1LL << 15) || (newOff & 3)) return 0;
+        *out = (in & 0xFFF8001Fu) | (((uint32_t)(newOff >> 2) & 0x3FFFu) << 5);
+        return 1;
+    }
+    if ((in & 0x1F000000u) == 0x10000000u) {
+        int64_t imm = (int64_t)(((in >> 5) & 0x7FFFFu) << 2 | ((in >> 29) & 3u));
+        int isPage = (in & 0x80000000u) != 0;
+        int64_t base = isPage ? (int64_t)(from & ~0xFFFULL) : (int64_t)from;
+        int64_t dest = base + hook_sign_extend((uint64_t)imm, 21) * (isPage ? 4096 : 1);
+        int64_t newBase = isPage ? (int64_t)(to & ~0xFFFULL) : (int64_t)to;
+        int64_t newImm = dest - newBase;
+        if (isPage) {
+            if (newImm & 0xFFF) return 0;
+            newImm >>= 12;
+        }
+        if (newImm < -(1LL << 20) || newImm >= (1LL << 20)) return 0;
+        uint32_t u = (uint32_t)newImm;
+        *out = (in & 0x9F00001Fu) | ((u & 3u) << 29) | (((u >> 2) & 0x7FFFFu) << 5);
+        return 1;
+    }
+    if ((in & 0x3B000000u) == 0x18000000u) return 0;
+    *out = in;
+    return 1;
+}
+
+static const char *gInlineFailReason;
+
+#if defined(__APPLE__) && defined(__aarch64__)
+
+static void *hook_alloc_near(void *target, size_t size)
+{
+    uintptr_t targetAddr = (uintptr_t)target;
+    size_t pageSize = (size_t)vm_page_size;
+    if (pageSize == 0) pageSize = 0x4000;
+    size = (size + pageSize - 1) & ~(pageSize - 1);
+    const int64_t maxDistance = 0x06000000LL;
+    const int64_t step = 0x00400000LL;
+    for (int64_t delta = -maxDistance; delta <= maxDistance; delta += step) {
+        int64_t hint = (int64_t)(targetAddr & ~(uintptr_t)(pageSize - 1)) + delta;
+        if (hint < 0x100000000LL) continue;
+        void *mem = mmap((void *)(uintptr_t)hint, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (mem == MAP_FAILED) continue;
+        int64_t dist = (int64_t)(uintptr_t)mem - (int64_t)targetAddr;
+        if (dist > -maxDistance && dist < maxDistance) return mem;
+        munmap(mem, size);
+    }
+    return NULL;
+}
+
+static int hook_patch_code(void *addr, const void *bytes, size_t length)
+{
+    size_t pageSize = (size_t)vm_page_size;
+    if (pageSize == 0) pageSize = 0x4000;
+    vm_address_t page = (vm_address_t)addr & ~(vm_address_t)(pageSize - 1);
+    kern_return_t kr = vm_protect(mach_task_self(), page, pageSize, FALSE, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
+    if (kr != KERN_SUCCESS) return 0;
+    memcpy(addr, bytes, length);
+    sys_icache_invalidate(addr, length);
+    vm_protect(mach_task_self(), page, pageSize, FALSE, VM_PROT_READ | VM_PROT_EXECUTE);
+    return 1;
+}
+
+static const char *gInlineFailReason;
+
+static int hook_inline_install(void *target, void *replacement, void **outOriginal)
+{
+    if (!target || !replacement || !outOriginal) return 0;
+    uint32_t first = 0;
+    memcpy(&first, target, sizeof(first));
+    size_t pageSize = (size_t)vm_page_size;
+    if (pageSize == 0) pageSize = 0x4000;
+    uint8_t *nearPage = (uint8_t *)hook_alloc_near(target, pageSize);
+    if (!nearPage) { gInlineFailReason = "no near memory"; return 0; }
+    uint32_t code[10];
+    memset(code, 0, sizeof(code));
+    code[0] = 0x58000050u;
+    code[1] = 0xD61F0200u;
+    uint64_t replacementAddr = (uint64_t)(uintptr_t)replacement;
+    memcpy(&code[2], &replacementAddr, sizeof(replacementAddr));
+    uint32_t relocated = 0;
+    if (!zsil_a64_relocate_insn(first, (uint64_t)(uintptr_t)target, (uint64_t)(uintptr_t)(nearPage + 16), &relocated)) {
+        munmap(nearPage, pageSize);
+        gInlineFailReason = "cannot relocate first instruction";
+        return 0;
+    }
+    code[4] = relocated;
+    code[5] = 0xD503201Fu;
+    code[6] = 0x58000051u;
+    code[7] = 0xD61F0220u;
+    uint64_t resume = (uint64_t)(uintptr_t)target + 4;
+    memcpy(&code[8], &resume, sizeof(resume));
+    memcpy(nearPage, code, sizeof(code));
+    sys_icache_invalidate(nearPage, sizeof(code));
+    if (mprotect(nearPage, pageSize, PROT_READ | PROT_EXEC) != 0 && vm_protect(mach_task_self(), (vm_address_t)nearPage, pageSize, FALSE, VM_PROT_READ | VM_PROT_EXECUTE) != KERN_SUCCESS) {
+        munmap(nearPage, pageSize);
+        gInlineFailReason = "could not make trampoline executable";
+        return 0;
+    }
+    int64_t delta = (int64_t)(uintptr_t)nearPage - (int64_t)(uintptr_t)target;
+    if (delta < -(128LL << 20) || delta >= (128LL << 20) || (delta & 3)) {
+        munmap(nearPage, pageSize);
+        gInlineFailReason = "branch out of range";
+        return 0;
+    }
+    uint32_t branch = 0x14000000u | ((uint32_t)(delta >> 2) & 0x03FFFFFFu);
+    if (!hook_patch_code(target, &branch, sizeof(branch))) {
+        munmap(nearPage, pageSize);
+        gInlineFailReason = "could not write branch";
+        return 0;
+    }
+    *outOriginal = nearPage + 16;
+    return 1;
+}
+
+#endif
+
+static int hook_try_inline(void *methodInfo, void *stub, void **outOriginal)
+{
+    gInlineFailReason = NULL;
+    if (!methodInfo) { gInlineFailReason = "no method"; return 0; }
+    if (gInlineInstaller) {
+        void *target = *(void **)methodInfo;
+        void *original = NULL;
+        if (target && gInlineInstaller(target, stub, &original) && original) {
+            *outOriginal = original;
+            return 1;
+        }
+        gInlineFailReason = "installer failed";
+        return 0;
+    }
+#if defined(__APPLE__) && defined(__aarch64__)
+    {
+        void *target = *(void **)methodInfo;
+        void *original = NULL;
+        if (target && hook_inline_install(target, stub, &original) && original) {
+            *outOriginal = original;
+            return 1;
+        }
+        if (!gInlineFailReason) gInlineFailReason = "unsupported entry";
+    }
+#endif
+    return 0;
+}
+
 int zsil_hook_install(ZsilVm *vm, void *methodInfo, const char *targetLabel, ZsilMethod **prefixes, int prefixCount, ZsilMethod **postfixes, int postfixCount) {
     if (!vm || !methodInfo) return 0;
-    if (!gHookStubs[0] && !(gSiteInstaller || gPointerInstaller)) {
+    if (!gHookStubs[0] && !(gSiteInstaller || gPointerInstaller || gInlineInstaller)) {
         zsil_shims_log(2, "%s: native method hooks are not available on this platform", targetLabel ? targetLabel : "?");
         return 0;
     }
@@ -236,23 +427,32 @@ int zsil_hook_install(ZsilVm *vm, void *methodInfo, const char *targetLabel, Zsi
     zsil_hook_records[slot] = rec;
     void *original = NULL;
     int installed = 0;
-    int isSite = 0;
-    if (gSiteInstaller) {
-        if (gSiteInstaller(methodInfo, stub, &original) && original) { installed = 1; isSite = 1; }
+    const char *mode = NULL;
+    if (hook_try_inline(methodInfo, stub, &original) && original) {
+        installed = 1;
+        mode = "inline patch";
     } else {
+        zsil_shims_log(1, "%s: inline patch unavailable (%s)", targetLabel ? targetLabel : "?", gInlineFailReason ? gInlineFailReason : "unsupported");
+    }
+    if (!installed) {
+        original = NULL;
+        if (gSiteInstaller) {
+            if (gSiteInstaller(methodInfo, stub, &original) && original) { installed = 1; mode = "call site"; }
+        } else {
 #if defined(__APPLE__) && defined(__aarch64__)
-        extern int zs_hook_patched_method(const void *method, void *replacement, void **original);
-        if (zs_hook_patched_method(methodInfo, stub, &original) && original) { installed = 1; isSite = 1; }
+            extern int zs_hook_patched_method(const void *method, void *replacement, void **original);
+            if (zs_hook_patched_method(methodInfo, stub, &original) && original) { installed = 1; mode = "call site"; }
 #endif
+        }
     }
     if (!installed) {
         original = NULL;
         if (gPointerInstaller) {
-            if (gPointerInstaller(methodInfo, stub, &original) && original) installed = 1;
+            if (gPointerInstaller(methodInfo, stub, &original) && original) { installed = 1; mode = "method pointer"; }
         } else {
 #if defined(__APPLE__) && defined(__aarch64__)
             extern int zs_hook_il2cpp_method(const void *method, void *replacement, void **original);
-            if (zs_hook_il2cpp_method(methodInfo, stub, &original) && original) installed = 1;
+            if (zs_hook_il2cpp_method(methodInfo, stub, &original) && original) { installed = 1; mode = "method pointer"; }
 #endif
         }
     }
@@ -262,7 +462,7 @@ int zsil_hook_install(ZsilVm *vm, void *methodInfo, const char *targetLabel, Zsi
         return 0;
     }
     rec->original = original;
-    zsil_shims_log(1, "%s: installed native hook via %s", targetLabel ? targetLabel : "?", isSite ? "call site" : "method pointer");
+    zsil_shims_log(1, "%s: installed native hook via %s", targetLabel ? targetLabel : "?", mode ? mode : "?");
     gHookSlotCount++;
     return 1;
 }
@@ -373,16 +573,20 @@ static ZsilStatus hook_invoke_patch(ZsilVm *vm, ZsilHookRecord *rec, ZsilHookFra
     return zsil_exec_method(vm, inst, NULL, args, pc, outRet);
 }
 
+static int gHookNesting;
+
 int zsil_hook_before(ZsilHookRecord *rec, ZsilHookFrame *frame, uint64_t *stackArgs) {
     if (!rec || !rec->vm) return 1;
     rec->callCount++;
     ZsilVm *vm = rec->vm;
+#if defined(__APPLE__)
+    if (!pthread_main_np()) return 1;
+#endif
     if (rec->callCount == 1) {
         zsil_shims_log(1, "%s: hook invoked", rec->targetLabel ? rec->targetLabel : "?");
     }
-    static int nesting;
-    if (nesting > 16) return 1;
-    nesting++;
+    if (gHookNesting > 16) return 1;
+    gHookNesting++;
     ZsilValue targs[ZSIL_HOOK_MAX_PARAMS];
     memset(targs, 0, sizeof(targs));
     int gp = rec->isStatic ? 0 : 1;
@@ -417,6 +621,7 @@ int zsil_hook_before(ZsilHookRecord *rec, ZsilHookFrame *frame, uint64_t *stackA
 void zsil_hook_after(ZsilHookRecord *rec, ZsilHookFrame *frame) {
     if (!rec || !rec->vm) return;
     ZsilVm *vm = rec->vm;
+    if (gHookNesting > 0) gHookNesting--;
     if (rec->returnEt == 0x01) {
         rec->skipped = 1;
     } else if (!rec->skipped) {
