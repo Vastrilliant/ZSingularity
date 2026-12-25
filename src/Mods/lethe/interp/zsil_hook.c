@@ -6,6 +6,9 @@
 #include <string.h>
 
 #if defined(__APPLE__)
+#include <dlfcn.h>
+#include <mach-o/dyld.h>
+#include <mach-o/loader.h>
 #include <pthread.h>
 #endif
 
@@ -307,15 +310,235 @@ int zsil_a64_build_trampoline(uint8_t *base, void *target, int count)
 }
 
 
+#if defined(__APPLE__) && defined(__aarch64__)
+
+static size_t hook_function_size(void *target)
+{
+    Dl_info dl;
+    if (!dladdr(target, &dl) || !dl.dli_fbase) return 0;
+    const struct mach_header_64 *header = (const struct mach_header_64 *)dl.dli_fbase;
+    if (header->magic != MH_MAGIC_64) return 0;
+    intptr_t slide = 0;
+    const struct segment_command_64 *linkedit = NULL;
+    const struct linkedit_data_command *starts = NULL;
+    const uint8_t *cursor = (const uint8_t *)(header + 1);
+    for (uint32_t c = 0; c < header->ncmds; c++) {
+        const struct load_command *command = (const struct load_command *)cursor;
+        if (command->cmdsize == 0) break;
+        if (command->cmd == LC_SEGMENT_64) {
+            const struct segment_command_64 *seg = (const struct segment_command_64 *)command;
+            if (strcmp(seg->segname, SEG_TEXT) == 0) slide = (intptr_t)header - (intptr_t)seg->vmaddr;
+            else if (strcmp(seg->segname, SEG_LINKEDIT) == 0) linkedit = seg;
+        } else if (command->cmd == LC_FUNCTION_STARTS) {
+            starts = (const struct linkedit_data_command *)command;
+        }
+        cursor += command->cmdsize;
+    }
+    if (!starts || !linkedit || !starts->datasize) return 0;
+    const uint8_t *p = (const uint8_t *)(slide + (intptr_t)linkedit->vmaddr - (intptr_t)linkedit->fileoff + (intptr_t)starts->dataoff);
+    const uint8_t *end = p + starts->datasize;
+    uintptr_t address = (uintptr_t)dl.dli_fbase;
+    uintptr_t targetAddr = (uintptr_t)target;
+    while (p < end) {
+        uint64_t delta = 0;
+        int shift = 0;
+        uint8_t byte;
+        do {
+            if (p >= end) break;
+            byte = *p++;
+            delta |= (uint64_t)(byte & 0x7F) << shift;
+            shift += 7;
+        } while ((byte & 0x80) && shift < 64);
+        if (!delta) break;
+        address += (uintptr_t)delta;
+        if (address > targetAddr) return (size_t)(address - targetAddr);
+    }
+    return 0;
+}
+
+static void *hook_alloc_near(void *target, size_t size)
+{
+    mach_port_t task = mach_task_self();
+    uintptr_t targetAddr = (uintptr_t)target;
+    size_t pageSize = (size_t)vm_page_size;
+    if (pageSize == 0) pageSize = 0x4000;
+    size = (size + pageSize - 1) & ~(pageSize - 1);
+    const uintptr_t maxDistance = 0x07800000ULL;
+    uintptr_t low = targetAddr > maxDistance ? targetAddr - maxDistance : 0x100000000ULL;
+    uintptr_t high = targetAddr + maxDistance;
+    low &= ~(uintptr_t)(pageSize - 1);
+    uintptr_t cursor = low;
+    for (int guard = 0; guard < 2048 && cursor < high; guard++) {
+        vm_address_t regionAddr = (vm_address_t)cursor;
+        vm_size_t regionSize = 0;
+        vm_region_basic_info_data_64_t info;
+        mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
+        mach_port_t objectName = MACH_PORT_NULL;
+        kern_return_t kr = vm_region_64(task, &regionAddr, &regionSize, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &count, &objectName);
+        if (objectName != MACH_PORT_NULL) mach_port_deallocate(task, objectName);
+        if (kr != KERN_SUCCESS || regionSize == 0) break;
+        uintptr_t regionStart = (uintptr_t)regionAddr;
+        uintptr_t regionEnd = regionStart + (uintptr_t)regionSize;
+        if (regionStart > cursor) {
+            uintptr_t gapStart = (cursor + pageSize - 1) & ~(uintptr_t)(pageSize - 1);
+            uintptr_t gapEnd = regionStart & ~(uintptr_t)(pageSize - 1);
+            if (gapEnd > gapStart && (gapEnd - gapStart) >= size) {
+                vm_address_t addr = (vm_address_t)gapStart;
+                if (vm_allocate(task, &addr, size, VM_FLAGS_FIXED) == KERN_SUCCESS) {
+                    return (void *)addr;
+                }
+            }
+        }
+        if (regionEnd <= cursor) break;
+        cursor = (regionEnd + pageSize - 1) & ~(uintptr_t)(pageSize - 1);
+    }
+    return NULL;
+}
+
+static int hook_set_code_protection(void *page, size_t pageSize, int writable)
+{
+    if (writable) {
+        if (vm_protect(mach_task_self(), (vm_address_t)page, pageSize, FALSE, VM_PROT_READ | VM_PROT_WRITE) == KERN_SUCCESS) return 1;
+        return mprotect(page, pageSize, PROT_READ | PROT_WRITE | PROT_EXEC) == 0;
+    }
+    if (vm_protect(mach_task_self(), (vm_address_t)page, pageSize, FALSE, VM_PROT_READ | VM_PROT_EXECUTE) == KERN_SUCCESS) return 1;
+    if (mprotect(page, pageSize, PROT_READ | PROT_EXEC) == 0) return 1;
+    vm_protect(mach_task_self(), (vm_address_t)page, pageSize, FALSE, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE);
+    return 0;
+}
+
+static int hook_patch_code(void *addr, const void *bytes, size_t length)
+{
+    size_t pageSize = (size_t)vm_page_size;
+    if (pageSize == 0) pageSize = 0x4000;
+    void *page = (void *)((uintptr_t)addr & ~(uintptr_t)(pageSize - 1));
+    if (!hook_set_code_protection(page, pageSize, 1)) return 0;
+    if (!hook_set_code_protection(page, pageSize, 0)) return 0;
+    if (!hook_set_code_protection(page, pageSize, 1)) return 0;
+    memcpy(addr, bytes, length);
+    sys_icache_invalidate(addr, length);
+    return hook_set_code_protection(page, pageSize, 0);
+}
+
+static int hook_make_executable(void *addr, size_t size)
+{
+    if (mprotect(addr, size, PROT_READ | PROT_EXEC) == 0) return 1;
+    return vm_protect(mach_task_self(), (vm_address_t)addr, size, FALSE, VM_PROT_READ | VM_PROT_EXECUTE) == KERN_SUCCESS;
+}
+
+static int hook_inline_install(void *target, void *replacement, void **outOriginal)
+{
+    if (!target || !replacement || !outOriginal) return 0;
+    size_t pageSize = (size_t)vm_page_size;
+    if (pageSize == 0) pageSize = 0x4000;
+    size_t funcSize = hook_function_size(target);
+    uint8_t *nearPage = (uint8_t *)hook_alloc_near(target, pageSize);
+    uint8_t *jumpStub = NULL;
+    uint8_t *trampoline = NULL;
+    int overwriteCount = 0;
+    if (nearPage) {
+        if (zsil_a64_build_trampoline(nearPage + 16, target, 1)) {
+            trampoline = nearPage + 16;
+            jumpStub = nearPage;
+            overwriteCount = 1;
+        } else if (zsil_a64_build_trampoline(nearPage + 16, target, 4)) {
+            trampoline = nearPage + 16;
+            jumpStub = nearPage;
+            overwriteCount = 4;
+        } else {
+            munmap(nearPage, pageSize);
+            nearPage = NULL;
+        }
+    }
+    if (!trampoline) {
+        if (funcSize < 16) {
+            gInlineFailReason = "no near memory";
+            return 0;
+        }
+        uint8_t *page = (uint8_t *)mmap(NULL, pageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (page == MAP_FAILED || page == NULL) {
+            gInlineFailReason = "no trampoline memory";
+            return 0;
+        }
+        if (!zsil_a64_build_trampoline(page, target, 4)) {
+            munmap(page, pageSize);
+            gInlineFailReason = "cannot relocate first instructions";
+            return 0;
+        }
+        trampoline = page;
+        overwriteCount = 4;
+    }
+
+    uint32_t jump[4] = { 0x58000050u, 0xD61F0200u, 0, 0 };
+    uint64_t replacementAddr = (uint64_t)(uintptr_t)replacement;
+    memcpy(&jump[2], &replacementAddr, sizeof(replacementAddr));
+
+    if (jumpStub) {
+        memcpy(jumpStub, jump, sizeof(jump));
+        sys_icache_invalidate(jumpStub, sizeof(jump));
+        if (!hook_make_executable(jumpStub, pageSize)) {
+            munmap(jumpStub, pageSize);
+            gInlineFailReason = "could not make trampoline executable";
+            return 0;
+        }
+        if (overwriteCount == 1) {
+            int64_t delta = (int64_t)(uintptr_t)jumpStub - (int64_t)(uintptr_t)target;
+            if (delta < -(128LL << 20) || delta >= (128LL << 20) || (delta & 3)) {
+                munmap(jumpStub, pageSize);
+                gInlineFailReason = "branch out of range";
+                return 0;
+            }
+            uint32_t branch = 0x14000000u | ((uint32_t)(delta >> 2) & 0x03FFFFFFu);
+            if (!hook_patch_code(target, &branch, sizeof(branch))) {
+                munmap(jumpStub, pageSize);
+                gInlineFailReason = "could not write branch";
+                return 0;
+            }
+        } else if (!hook_patch_code(target, jump, sizeof(jump))) {
+            munmap(jumpStub, pageSize);
+            gInlineFailReason = "could not write branch";
+            return 0;
+        }
+    } else {
+        if (!hook_make_executable(trampoline, pageSize)) {
+            munmap(trampoline, pageSize);
+            gInlineFailReason = "could not make trampoline executable";
+            return 0;
+        }
+        if (!hook_patch_code(target, jump, sizeof(jump))) {
+            munmap(trampoline, pageSize);
+            gInlineFailReason = "could not write branch";
+            return 0;
+        }
+    }
+    *outOriginal = trampoline;
+    return 1;
+}
+
+#endif
+
 static int hook_try_inline(void *methodInfo, void *stub, void **outOriginal)
 {
-    if (!methodInfo || !gInlineInstaller) return 0;
-    void *target = *(void **)methodInfo;
-    void *original = NULL;
-    if (target && gInlineInstaller(target, stub, &original) && original) {
-        *outOriginal = original;
-        return 1;
+    if (!methodInfo) return 0;
+    if (gInlineInstaller) {
+        void *target = *(void **)methodInfo;
+        void *original = NULL;
+        if (target && gInlineInstaller(target, stub, &original) && original) {
+            *outOriginal = original;
+            return 1;
+        }
+        return 0;
     }
+#if defined(__APPLE__) && defined(__aarch64__)
+    {
+        void *target = *(void **)methodInfo;
+        void *original = NULL;
+        if (target && hook_inline_install(target, stub, &original) && original) {
+            *outOriginal = original;
+            return 1;
+        }
+    }
+#endif
     return 0;
 }
 
