@@ -23,6 +23,7 @@ static IMP gOrigUploadFile;
 static IMP gOrigUploadStream;
 static IMP gOrigSession;
 static IMP gOrigSessionDelegate;
+static IMP gOrigReceive;
 static NSMutableSet<NSString *> *gDecryptedPaths;
 
 static BOOL LRContainsAny(NSString *value, NSArray<NSString *> *needles) {
@@ -166,12 +167,41 @@ static void LRLogDecrypted(NSString *path, NSData *body, NSString *timestamp) {
     });
 }
 
+static void LRReceive(id self, SEL _cmd, NSURLSession *session, NSURLSessionDataTask *task, NSData *data) {
+    NSURL *url = task.currentRequest.URL;
+    if (gLetheLogging && [url.host.lowercaseString containsString:@"limbuscompanyapi"] && [url.path hasSuffix:@"/CheckClientVersion"]) {
+        NSString *timestamp = [(NSHTTPURLResponse *)task.response valueForHTTPHeaderField:@"content-encrypted"];
+        NSString *raw = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+        ZLog(@"[Lethe] official reply %lu bytes, encrypted=%@, raw=%@", (unsigned long)data.length, timestamp,
+             raw ?: [data base64EncodedStringWithOptions:0]);
+        if (timestamp && raw) {
+            NSString *base64 = [raw stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"\" \r\n"]];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                NSData *plain = LRDecrypt(base64, timestamp.longLongValue);
+                NSString *text = plain ? [[NSString alloc] initWithData:plain encoding:NSUTF8StringEncoding] : nil;
+                ZLog(@"[Lethe] official reply decrypted: %@", text ?: (plain ? [plain base64EncodedStringWithOptions:0] : @"failed"));
+            });
+        }
+    }
+    ((void (*)(id, SEL, NSURLSession *, NSURLSessionDataTask *, NSData *))gOrigReceive)(self, _cmd, session, task, data);
+}
+
+static void LRWatchReplies(void) {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        BOOL ok = zs_hook_swizzle_instance(NSClassFromString(@"UnityWebRequestDelegate"),
+                                           @selector(URLSession:dataTask:didReceiveData:), (IMP)LRReceive, &gOrigReceive);
+        ZLog(@"[Lethe] reply logging installed=%d", ok);
+    });
+}
+
 static void LRLogRequest(NSString *creator, NSURLRequest *request, NSData *uploadData) {
     if (!gLetheLogging || ![request isKindOfClass:NSURLRequest.class]) return;
 
     NSURL *url = request.URL;
     NSString *host = url.host.lowercaseString ?: @"";
     if (LRContainsAny(host, @[@"github"])) return;
+    if ([host containsString:@"limbuscompanyapi"]) LRWatchReplies();
 
     NSMutableArray<NSString *> *headers = [NSMutableArray array];
     NSString *timestamp = nil;
