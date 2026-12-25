@@ -221,6 +221,8 @@ workflows:
             src/Mods/Mods.m \
             src/Mods/Transcoder/Transcoder.m \
             src/Mods/Transcoder/TexComp.m \
+            src/Network/LetheAuth.m \
+            src/Network/LetheRedirect.m \
             src/Network/PatchManifestNetwork.m \
             src/Network/Updater.m \
             src/UI/*/*.m \
