@@ -109,13 +109,18 @@ BOOL zs_hook_il2cpp_virtual(void *klass, const void *method, void *replacement, 
 static BOOL zs_hook_decode_site(const void *function, uintptr_t *outCave, void ***outSlot) {
     const uint32_t *entry = (const uint32_t *)function;
     uint32_t e0 = entry[0], e1 = entry[1], e2 = entry[2];
-    if ((e0 & 0x9F00001F) != 0x90000010) return NO;
-    if ((e1 & 0xFFC003FF) != 0x91000210) return NO;
-    if (e2 != 0xD61F0200) return NO;
-
-    int64_t imm = (int64_t)((((e0 >> 5) & 0x7FFFF) << 2) | ((e0 >> 29) & 3));
-    if (imm & (1 << 20)) imm -= (1 << 21);
-    uintptr_t cave = (((uintptr_t)function & ~(uintptr_t)0xFFF) + (uintptr_t)(imm << 12)) + ((e1 >> 10) & 0xFFF);
+    uintptr_t cave = 0;
+    if ((e0 & 0xFC000000u) == 0x14000000u) {
+        int64_t imm = (int64_t)(e0 & 0x03FFFFFFu);
+        if (imm & (1 << 25)) imm -= (1 << 26);
+        cave = (uintptr_t)function + (uintptr_t)(imm * 4);
+    } else if ((e0 & 0x9F00001F) == 0x90000010 && (e1 & 0xFFC003FF) == 0x91000210 && e2 == 0xD61F0200) {
+        int64_t imm = (int64_t)((((e0 >> 5) & 0x7FFFF) << 2) | ((e0 >> 29) & 3));
+        if (imm & (1 << 20)) imm -= (1 << 21);
+        cave = (((uintptr_t)function & ~(uintptr_t)0xFFF) + (uintptr_t)(imm << 12)) + ((e1 >> 10) & 0xFFF);
+    } else {
+        return NO;
+    }
 
     const uint32_t *c = (const uint32_t *)cave;
     uint32_t c0 = c[0], c1 = c[1];

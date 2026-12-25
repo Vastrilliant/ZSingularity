@@ -1,6 +1,7 @@
 #import "BinaryPatcher.h"
 #import "ZTweakLog.h"
 #import "IL2CppIntrospection.h"
+#import "zsil_shims.h"
 #import <dlfcn.h>
 #import <mach-o/dyld.h>
 #import <sys/stat.h>
@@ -740,11 +741,19 @@ static bool zsbp_existing_cave(ZSBPBuf b, const ZSBPLayout *l, const ZSBPSegment
     uint32_t w0 = zsbp_u32(b, off);
     uint32_t w1 = zsbp_u32(b, off + 4);
     uint32_t w2 = zsbp_u32(b, off + 8);
-    if ((w0 & 0x9f00001fu) != ZSBP_ADRP_X16_BASE || (w1 & 0xffc003ffu) != ZSBP_ADD_X16_BASE || w2 != ZSBP_BR_X16) return false;
     uint64_t va = text->vmaddr + (off - text->fileoff);
-    uint64_t cave = zsbp_decode_adrp(w0, va) + ((w1 >> 10) & 0xfffu);
+    uint64_t caveVa = 0;
+    if ((w0 & 0xFC000000u) == 0x14000000u) {
+        int64_t imm = (int64_t)(w0 & 0x03FFFFFFu);
+        if (imm & (1 << 25)) imm -= (1 << 26);
+        caveVa = va + (uint64_t)(imm * 4);
+    } else if ((w0 & 0x9f00001fu) == ZSBP_ADRP_X16_BASE && (w1 & 0xffc003ffu) == ZSBP_ADD_X16_BASE && w2 == ZSBP_BR_X16) {
+        caveVa = zsbp_decode_adrp(w0, va) + ((w1 >> 10) & 0xfffu);
+    } else {
+        return false;
+    }
     uint64_t caveOff;
-    if (!zsbp_va_to_off(l, cave, &caveOff)) return false;
+    if (!zsbp_va_to_off(l, caveVa, &caveOff)) return false;
     if (!zsbp_has(b, caveOff, 16)) return false;
     uint32_t c0 = zsbp_u32(b, caveOff);
     uint32_t c1 = zsbp_u32(b, caveOff + 4);
@@ -892,13 +901,40 @@ static void zsbp_find_hooks(ZSBPBuf b, ZSBPResult *r) {
         uintptr_t addresses[ZSBP_NAMED_COUNT] = {0};
         zsbp_resolve_named(addresses);
 
-        for (int t = 0; t < ZSBP_HOOK_COUNT + ZSBP_NAMED_COUNT; t++) {
+        int pendingCount = zsil_pending_hook_count();
+        if (pendingCount > 32) pendingCount = 32;
+        ZsilPendingHook pending[32];
+        memset(pending, 0, sizeof(pending));
+        for (int pi = 0; pi < pendingCount; pi++) {
+            if (zsil_pending_hook_at(pi, &pending[pi]) != ZSIL_OK) {
+                pending[pi].function = NULL;
+                pending[pi].label = NULL;
+            }
+        }
+        int totalTargets = ZSBP_HOOK_COUNT + ZSBP_NAMED_COUNT + pendingCount;
+
+        for (int t = 0; t < totalTargets; t++) {
             int named = t - ZSBP_HOOK_COUNT;
-            char label[96];
-            if (named >= 0) snprintf(label, sizeof(label), "%s.%s", kZSBPNamedHooks[named].className, kZSBPNamedHooks[named].methodName);
-            const char *name = named >= 0 ? label : kZSBPHookNames[t];
+            int pendingIndex = t - (ZSBP_HOOK_COUNT + ZSBP_NAMED_COUNT);
+            int stubWords = pendingIndex >= 0 ? 1 : ZSBP_STUB_WORDS;
+            char label[512];
+            const char *name = NULL;
+            if (pendingIndex >= 0) {
+                snprintf(label, sizeof(label), "Harmony %s", (pending[pendingIndex].label && pending[pendingIndex].label[0]) ? pending[pendingIndex].label : "?");
+                name = label;
+            } else if (named >= 0) {
+                snprintf(label, sizeof(label), "%s.%s", kZSBPNamedHooks[named].className, kZSBPNamedHooks[named].methodName);
+                name = label;
+            } else {
+                name = kZSBPHookNames[t];
+            }
             ZSBPHookHit hit;
-            if (named >= 0) {
+            if (pendingIndex >= 0) {
+                if (!pending[pendingIndex].function || !zsbp_named_hit(b, layout, text, (uintptr_t)pending[pendingIndex].function, &hit)) {
+                    zsbp_add_problem(r, name, "not found in the running game");
+                    continue;
+                }
+            } else if (named >= 0) {
                 if (!zsbp_named_hit(b, layout, text, addresses[named], &hit)) {
                     zsbp_add_problem(r, name, "not found in the running game");
                     continue;
@@ -941,7 +977,7 @@ static void zsbp_find_hooks(ZSBPBuf b, ZSBPResult *r) {
                 continue;
             }
             bool independent = true;
-            for (int k = 0; k < 3; k++) {
+            for (int k = 0; k < stubWords; k++) {
                 if (!zsbp_pc_independent(hit.words[k])) independent = false;
             }
             if (!independent) {
@@ -957,9 +993,18 @@ static void zsbp_find_hooks(ZSBPBuf b, ZSBPResult *r) {
                 continue;
             }
             uint64_t funcVa = text->vmaddr + (hit.offset - text->fileoff);
-            uint32_t entry[3];
+            uint32_t entry[3] = {0};
             uint64_t caveOff;
-            bool haveEntry = zsbp_stub_words(funcVa, caveVa, entry);
+            bool haveEntry = false;
+            if (stubWords == 1) {
+                int64_t delta = (int64_t)caveVa - (int64_t)funcVa;
+                if (delta >= -(128LL << 20) && delta < (128LL << 20) && (delta & 3) == 0) {
+                    entry[0] = 0x14000000u | ((uint32_t)(delta >> 2) & 0x03FFFFFFu);
+                    haveEntry = true;
+                }
+            } else {
+                haveEntry = zsbp_stub_words(funcVa, caveVa, entry);
+            }
             if (!haveEntry || !zsbp_va_to_off(layout, caveVa, &caveOff)) {
                 zsbp_add_problem(r, name, "trampoline out of range");
                 continue;
@@ -981,25 +1026,24 @@ static void zsbp_find_hooks(ZSBPBuf b, ZSBPResult *r) {
             }
             uint32_t back[3];
             uint32_t slotAdrp;
-            bool haveBack = zsbp_stub_words(caveVa + 28, funcVa + ZSBP_STUB_WORDS * 4, back);
+            bool haveBack = zsbp_stub_words(caveVa + 16 + (uint64_t)stubWords * 4, funcVa + (uint64_t)stubWords * 4, back);
             bool haveSlot = zsbp_adrp(16, caveVa, slotVa, &slotAdrp);
             if (!haveBack || !haveSlot) {
                 zsbp_add_problem(r, name, "trampoline out of range");
                 continue;
             }
             uint32_t cave[10];
+            memset(cave, 0, sizeof(cave));
             cave[0] = slotAdrp;
             cave[1] = ZSBP_LDR_X16_BASE | ((uint32_t)((slotVa % ZSBP_PAGE) >> 3) << 10);
             cave[2] = ZSBP_CBZ_X16_PLUS8;
             cave[3] = ZSBP_BR_X16;
-            cave[4] = hit.words[0];
-            cave[5] = hit.words[1];
-            cave[6] = hit.words[2];
-            cave[7] = back[0];
-            cave[8] = back[1];
-            cave[9] = back[2];
-            zsbp_result_add_words(r, caveOff, cave, 10);
-            zsbp_result_add_words(r, hit.offset, entry, 3);
+            for (int k = 0; k < stubWords; k++) cave[4 + k] = hit.words[k];
+            cave[4 + stubWords] = back[0];
+            cave[5 + stubWords] = back[1];
+            cave[6 + stubWords] = back[2];
+            zsbp_result_add_words(r, caveOff, cave, (size_t)(7 + stubWords));
+            zsbp_result_add_words(r, hit.offset, entry, (size_t)stubWords);
             zsbp_list_add(&r->applied, name);
             caveVa += ZSBP_CAVE_STRIDE;
             slotVa += ZSBP_SLOT_SIZE;

@@ -8,6 +8,35 @@
 
 static ZsilPlatformLogFn gPlatformLog;
 
+#define ZSIL_MAX_PENDING_HOOKS 64
+static ZsilPendingHook gPendingHooks[ZSIL_MAX_PENDING_HOOKS];
+static int gPendingHookCount;
+
+static void shim_pending_add(ZsilVm *vm, const char *label, const char *typeSpec, const char *methodName, int argCount, void *methodInfo, void *function) {
+    if (!vm || !methodInfo || !function) return;
+    for (int i = 0; i < gPendingHookCount; i++) {
+        if (gPendingHooks[i].methodInfo == methodInfo) return;
+    }
+    if (gPendingHookCount >= ZSIL_MAX_PENDING_HOOKS) return;
+    ZsilPendingHook *p = &gPendingHooks[gPendingHookCount++];
+    p->label = zsil_arena_strdup(vm, label ? label : "?");
+    p->typeSpec = zsil_arena_strdup(vm, typeSpec ? typeSpec : "");
+    p->methodName = zsil_arena_strdup(vm, methodName ? methodName : "");
+    p->argCount = argCount;
+    p->methodInfo = methodInfo;
+    p->function = function;
+}
+
+int zsil_pending_hook_count(void) {
+    return gPendingHookCount;
+}
+
+int zsil_pending_hook_at(int index, ZsilPendingHook *out) {
+    if (index < 0 || index >= gPendingHookCount || !out) return ZSIL_ERR_ARG;
+    *out = gPendingHooks[index];
+    return ZSIL_OK;
+}
+
 void zsil_shims_set_logger(ZsilPlatformLogFn fn) {
     gPlatformLog = fn;
 }
@@ -437,12 +466,19 @@ int zsil_harmony_patch_all(ZsilVm *vm) {
             continue;
         }
         if (zsil_hook_is_patched(methodHandle)) continue;
+        void *function = *(void **)methodHandle;
         if (zsil_hook_install(vm, methodHandle, targetCls->hostHandle, label, g->prefixes, g->prefixCount, g->postfixes, g->postfixCount)) {
             patched++;
             zsil_shims_log(1, "Harmony patched %s (%d prefix, %d postfix)", label, g->prefixCount, g->postfixCount);
         } else {
             zsil_shims_log(2, "Harmony could not patch %s", label);
         }
+        if (!zsil_hook_uses_site(methodHandle)) {
+            shim_pending_add(vm, label, g->fullTypeName, g->methodName, g->argCount, methodHandle, function);
+        }
+    }
+    if (gPendingHookCount > 0) {
+        zsil_shims_log(1, "Run /patchbinary and relaunch to enable direct-call hooks for %d Harmony target(s)", gPendingHookCount);
     }
     free(groups);
     return patched;
