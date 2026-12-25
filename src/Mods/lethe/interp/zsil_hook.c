@@ -10,6 +10,13 @@
 #include <mach-o/dyld.h>
 #include <mach-o/loader.h>
 #include <pthread.h>
+#include <sys/mman.h>
+#endif
+
+#if defined(__APPLE__) && defined(__aarch64__)
+#include <libkern/OSCacheControl.h>
+#include <mach/mach.h>
+#include <mach/vm_region.h>
 #endif
 
 static ZsilHookInstallerFn gSiteInstaller;
