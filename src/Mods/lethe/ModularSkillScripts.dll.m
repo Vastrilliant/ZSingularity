@@ -37,6 +37,8 @@ static NSMutableSet<NSString *> *gReported;
 static NSMutableDictionary<NSString *, NSMutableDictionary<NSString *, NSMutableDictionary<NSString *, NSNumber *> *> *> *gBonuses;
 static NSString *gCurrentScript;
 
+#define LSTrace(fmt, ...) ZLog(@"[LetheScripts][trace] " fmt, ##__VA_ARGS__)
+
 static void LSReportOnce(NSString *message) {
     if ([gReported containsObject:message]) return;
     [gReported addObject:message];
@@ -398,9 +400,23 @@ static int32_t LSSkillIDForToken(void *unit, NSString *token, const LSContext *c
 
 static void LSSkillSend(NSArray<NSString *> *args, const LSContext *context, LSState *state) {
     void *caster = LSTarget(args[0], context);
-    if (!caster || LSBool(LSCall(caster, "IsDead", 0, NULL)) || !LSBool(LSCall(caster, "IsActionable", 0, NULL))) return;
+    if (!caster) {
+        LSTrace(@"abort: caster %@ not found", args[0]);
+        return;
+    }
+    if (LSBool(LSCall(caster, "IsDead", 0, NULL))) {
+        LSTrace(@"abort: caster %@ is dead", args[0]);
+        return;
+    }
+    if (!LSBool(LSCall(caster, "IsActionable", 0, NULL))) {
+        LSTrace(@"abort: caster %@ is not actionable", args[0]);
+        return;
+    }
     int32_t skillID = LSSkillIDForToken(caster, args[2], context, state);
-    if (skillID < 0 || state->stop) return;
+    if (skillID < 0 || state->stop) {
+        LSTrace(@"abort: skill token %@ resolved to %d, stop=%d", args[2], skillID, state->stop);
+        return;
+    }
 
     NSMutableArray<NSValue *> *targets = [NSMutableArray array];
     for (NSValue *value in LSTargets(args[1], context)) {
@@ -408,24 +424,38 @@ static void LSSkillSend(NSArray<NSString *> *args, const LSContext *context, LSS
         NSArray<NSValue *> *slots = LSList(LSCall(value.pointerValue, "GetSinActionList", 0, NULL));
         if (slots.count) [targets addObject:slots.firstObject];
     }
-    if (!targets.count) return;
+    if (!targets.count) {
+        LSTrace(@"abort: no living target with a sin slot for %@", args[1]);
+        return;
+    }
 
     void *slot = LSCall(caster, "AddNewSinActionModel", 0, NULL);
-    if (!slot) return;
+    if (!slot) {
+        LSTrace(@"abort: AddNewSinActionModel returned null");
+        return;
+    }
     bool overwritten = false;
     void *sinArgs[] = { &skillID, caster, slot, &overwritten };
     void *sin = LSNewObject("UnitSinModel", 4, sinArgs);
-    if (!sin) return;
+    if (!sin) {
+        LSTrace(@"abort: UnitSinModel creation failed for %d", skillID);
+        return;
+    }
     int32_t commander = -1;
     void *actionArgs[] = { sin, caster, slot, &commander, NULL };
     void *action = LSNewObject("BattleActionModel", 5, actionArgs);
-    if (!action) return;
+    if (!action) {
+        LSTrace(@"abort: BattleActionModel creation failed for %d", skillID);
+        return;
+    }
+    if (!LSCall(action, "get_Skill", 0, NULL)) LSTrace(@"warning: action for %d has no skill model", skillID);
 
     BOOL late = args.count > 4 && [args[4] isEqualToString:@"late"];
     if (args.count > 3 && [args[3] isEqualToString:@"def"]) {
         bool first = !late;
         void *defenseArgs[] = { action, &first };
         LSCall(caster, "CutInDefenseActionForcely", 2, defenseArgs);
+        LSTrace(@"queued defense skill %d", skillID);
         return;
     }
 
@@ -447,6 +477,8 @@ static void LSSkillSend(NSArray<NSString *> *args, const LSContext *context, LSS
 
     void *targetSet = LSCall(LSField(action, "_targetDataDetail"), "GetCurrentTargetSet", 0, NULL);
     void *subTargets = LSField(targetSet, "_subTargetList");
+    LSTrace(@"queued skill %d, targets=%lu, mainTarget=%p, targetSet=%p, subTargets=%p",
+            skillID, (unsigned long)targets.count, LSCall(action, "GetMainTarget", 0, NULL), targetSet, subTargets);
     if (!subTargets) return;
     LSCall(subTargets, "Clear", 0, NULL);
     NSInteger limit = MIN((NSInteger)targets.count - 1, (NSInteger)LSInt(LSCall(action, "GetAttackWeight", 0, NULL), 1) - 1);
@@ -691,6 +723,8 @@ static void LSRunScript(NSString *script, NSString *timing, const LSContext *con
     LSState state = {0};
     NSString *previousScript = gCurrentScript;
     gCurrentScript = script;
+    BOOL traced = [script containsString:@"skillsend("];
+    if (traced) LSTrace(@"%@ script matched, unit=%p", timing, context->unit);
     for (NSString *batch in batches) {
         if (!batch.length || [batch hasPrefix:@"TIMING:"]) continue;
         NSInteger pending = -1;
@@ -711,13 +745,18 @@ static void LSRunScript(NSString *script, NSString *timing, const LSContext *con
                 BOOL met = LSCondition(args, context, &state);
                 if ([name hasSuffix:@"NOT"]) met = !met;
                 if (!met) {
+                    if (traced) LSTrace(@"blocked at %@, values 0=%d 1=%d 2=%d 4=%d 5=%d", step,
+                                        state.values[0], state.values[1], state.values[2], state.values[4], state.values[5]);
                     if (![name hasPrefix:@"IF"]) state.stop = YES;
                     break;
                 }
             } else {
                 LSConsequence(step, context, &state);
             }
-            if (state.stop) break;
+            if (state.stop) {
+                if (traced) LSTrace(@"script stopped at %@", step);
+                break;
+            }
         }
         if (state.stop) break;
     }
@@ -752,6 +791,13 @@ static NSArray<NSString *> *LSSkillScripts(void *action) {
 static void LSDispatch(NSString *timing, LSContext context) {
     @autoreleasepool {
         if (!context.unit) return;
+        if ([timing isEqualToString:@"EndSkill"]) {
+            void *skill = LSCall(context.action, "get_Skill", 0, NULL);
+            LSTrace(@"EndSkill unit=%p skill=%d passiveScripts=%lu skillScripts=%lu", context.unit,
+                    LSInt(LSCall(skill, "GetID", 0, NULL), -1),
+                    (unsigned long)LSPassiveScripts(context.unit).count,
+                    (unsigned long)(context.action ? LSSkillScripts(context.action).count : 0));
+        }
         for (NSString *script in LSPassiveScripts(context.unit)) LSRunScript(script, timing, &context);
         if (!context.action) return;
         context.fromSkill = YES;
