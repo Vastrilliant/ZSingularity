@@ -16,6 +16,8 @@
 #if defined(__APPLE__) && defined(__aarch64__)
 #include <libkern/OSCacheControl.h>
 #include <mach/mach.h>
+#include <mach/mach_port.h>
+#include <mach/vm_map.h>
 #include <mach/vm_region.h>
 #endif
 
