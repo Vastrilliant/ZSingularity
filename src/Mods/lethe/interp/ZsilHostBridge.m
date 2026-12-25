@@ -535,7 +535,10 @@ static void hs_log(void *user, int level, const char *message) {
 
 BOOL ZsilInstallIl2CppHost(ZsilVm *vm) {
     if (!vm) return NO;
-    if (![IL2CppBridge resolveSymbols]) return NO;
+    if (![IL2CppBridge resolveSymbols]) {
+        ZLog(@"[LetheInterp] IL2CPP host unavailable: il2cpp symbol resolution failed");
+        return NO;
+    }
     gCtx.vm = vm;
     ZsilHost host;
     memset(&host, 0, sizeof(host));
@@ -566,5 +569,6 @@ BOOL ZsilInstallIl2CppHost(ZsilVm *vm) {
     host.class_name = hs_class_name;
     vm->host = host;
     vm->hasHost = 1;
+    ZLog(@"[LetheInterp] IL2CPP host installed");
     return YES;
 }

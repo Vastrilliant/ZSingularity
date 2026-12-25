@@ -943,6 +943,42 @@ int zsil_class_is_subclass_of(ZsilVm *vm, ZsilClass *cls, const char *namespaze,
     return 0;
 }
 
+static ZsilClass *instantiate_fallback_class(ZsilVm *vm, ZsilClass *openClass, ZsilRtType **args, int argCount) {
+    for (ZsilClass *c = vm->classes; c; c = c->next) {
+        if (c->kind == ZSIL_CLASS_BUILTIN && c->builtinId == 0 && c->assembly == NULL &&
+            c->genericDef == openClass && c->typeArgCount == argCount) {
+            int same = 1;
+            for (int i = 0; i < argCount; i++) {
+                if (c->typeArgs[i] != args[i]) { same = 0; break; }
+            }
+            if (same) return c;
+        }
+    }
+    ZsilClass *cls = (ZsilClass *)zsil_arena_alloc(vm, sizeof(ZsilClass));
+    if (!cls) return NULL;
+    cls->vm = vm;
+    cls->kind = ZSIL_CLASS_BUILTIN;
+    cls->builtinId = 0;
+    cls->genericDef = openClass;
+    cls->typeArgCount = argCount;
+    if (argCount > 0) {
+        cls->typeArgs = (ZsilRtType **)zsil_arena_alloc(vm, sizeof(ZsilRtType *) * (size_t)argCount);
+        if (!cls->typeArgs) return NULL;
+        for (int i = 0; i < argCount; i++) cls->typeArgs[i] = args[i];
+    }
+    cls->typeName = openClass->typeName ? openClass->typeName : "Generic";
+    cls->typeNamespace = openClass->typeNamespace ? openClass->typeNamespace : "";
+    cls->fullName = openClass->fullName ? openClass->fullName : cls->typeName;
+    cls->isInterface = openClass->isInterface;
+    cls->infoState = 2;
+    cls->layoutState = 2;
+    cls->methodsLoaded = 1;
+    cls->interfacesLoaded = 1;
+    cls->parent = zsil_canonical_class(vm, ZSIL_BUILTIN_OBJECT, "System", "Object");
+    zsil_class_register(vm, cls);
+    return cls;
+}
+
 ZsilClass *zsil_class_instantiate(ZsilVm *vm, ZsilClass *openClass, ZsilRtType **args, int argCount) {
     if (!vm || !openClass || argCount < 0) return NULL;
     if (zsil_class_ensure_info(vm, openClass) != ZSIL_OK) return NULL;
@@ -952,20 +988,27 @@ ZsilClass *zsil_class_instantiate(ZsilVm *vm, ZsilClass *openClass, ZsilRtType *
         for (int i = 0; i < argCount; i++) {
             if (!args[i] || !zsil_rt_host_class_for_arg(vm, args[i], handles ? &handles[i] : NULL)) {
                 free(handles);
-                return NULL;
+                ZsilClass *fallback = instantiate_fallback_class(vm, openClass, args, argCount);
+                zsil_log(vm, 2, "host could not resolve generic argument %d for %s`%d, using interpreter fallback", i, openClass->typeName ? openClass->typeName : "?", argCount);
+                return fallback;
             }
         }
         void *outHandle = NULL;
+        ZsilStatus ist = ZSIL_ERR_NOT_FOUND;
         if (vm->hasHost && vm->host.inflate_type) {
-            ZsilStatus st = vm->host.inflate_type(vm->host.user, openClass->hostHandle, handles, argCount, &outHandle);
+            ist = vm->host.inflate_type(vm->host.user, openClass->hostHandle, handles, argCount, &outHandle);
             free(handles);
-            if (st == ZSIL_OK && outHandle) return zsil_intern_host_class(vm, outHandle);
+            if (ist == ZSIL_OK && outHandle) return zsil_intern_host_class(vm, outHandle);
         } else {
             free(handles);
         }
-        return NULL;
+        ZsilClass *fallback = instantiate_fallback_class(vm, openClass, args, argCount);
+        zsil_log(vm, 2, "host could not inflate %s`%d (status %d), using interpreter fallback", openClass->typeName ? openClass->typeName : "?", argCount, (int)ist);
+        return fallback;
     }
-    if (openClass->kind != ZSIL_CLASS_INTERPRETED) return NULL;
+    if (openClass->kind != ZSIL_CLASS_INTERPRETED) {
+        return instantiate_fallback_class(vm, openClass, args, argCount);
+    }
     for (ZsilClass *c = vm->classes; c; c = c->next) {
         if (c->kind == ZSIL_CLASS_INTERPRETED && c->genericDef == openClass && c->typeArgCount == argCount) {
             int same = 1;
@@ -995,6 +1038,10 @@ ZsilClass *zsil_class_instantiate(ZsilVm *vm, ZsilClass *openClass, ZsilRtType *
     zsil_class_register(vm, cls);
     if (zsil_class_ensure_info(vm, cls) != ZSIL_OK) return NULL;
     return cls;
+}
+
+static int host_type_unsupported(ZsilClass *cls) {
+    return cls && cls->kind == ZSIL_CLASS_BUILTIN && cls->builtinId == 0 && cls->genericDef != NULL;
 }
 
 ZsilStatus zsil_class_build_host_sig(ZsilVm *vm, ZsilMethod *method, ZsilHostSig *outSig) {
@@ -1028,6 +1075,10 @@ ZsilStatus zsil_class_build_host_sig(ZsilVm *vm, ZsilMethod *method, ZsilHostSig
     if (ret->cls) {
         void *h = NULL;
         if (zsil_rt_host_class_for_arg(vm, ret, &h)) outSig->returnHostClass = h;
+        else if (host_type_unsupported(ret->cls)) {
+            zsil_set_error(vm, "host method %s returns unresolved generic type %s", method->name ? method->name : "?", ret->cls->typeName ? ret->cls->typeName : "?");
+            return ZSIL_ERR_FORMAT;
+        }
     }
     for (int i = 0; i < method->paramCount; i++) {
         ZsilRtType *pt = zsil_rt_resolve(vm, paramRaw[i], owner, sigAsm, NULL, 0);
@@ -1042,6 +1093,10 @@ ZsilStatus zsil_class_build_host_sig(ZsilVm *vm, ZsilMethod *method, ZsilHostSig
         if (inner->cls) {
             void *h = NULL;
             if (zsil_rt_host_class_for_arg(vm, inner, &h)) outSig->params[i].hostClass = h;
+            else if (host_type_unsupported(inner->cls)) {
+                zsil_set_error(vm, "host method %s parameter %d has unresolved generic type %s", method->name ? method->name : "?", i, inner->cls->typeName ? inner->cls->typeName : "?");
+                return ZSIL_ERR_FORMAT;
+            }
         }
     }
     return ZSIL_OK;

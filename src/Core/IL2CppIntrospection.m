@@ -396,6 +396,11 @@ static BOOL g_resolveOk = NO;
         result = p_class_inflate_generic_class(genericDef, &ctx);
     }
     if (!result) result = [self inflateGenericClassByReflection:genericDef typeArgs:types count:count];
+    if (!result) {
+        ZLog(@"[ZsilHost] generic inflation failed (direct=%s reflection=%s)",
+             p_class_inflate_generic_class ? "present" : "missing",
+             p_class_from_system_type ? "present" : "missing");
+    }
     free(types);
     return result;
 }
@@ -409,15 +414,14 @@ static BOOL g_resolveOk = NO;
     if (!defTypeObj) return NULL;
     void *typeObjCls = p_object_get_class(defTypeObj);
     if (!typeObjCls) return NULL;
-    const void *makeGeneric = p_class_get_method_from_name(typeObjCls, "MakeGenericType", 1);
-    if (!makeGeneric) return NULL;
-    void *typeClass = typeObjCls;
-    for (int depth = 0; typeClass && depth < 16; depth++) {
-        const char *nm = p_class_get_name ? p_class_get_name(typeClass) : NULL;
-        if (nm && strcmp(nm, "Type") == 0) break;
-        typeClass = p_class_get_parent ? p_class_get_parent(typeClass) : NULL;
+    void *typeClass = NULL;
+    const void *makeGeneric = NULL;
+    for (void *current = typeObjCls; current; current = p_class_get_parent ? p_class_get_parent(current) : NULL) {
+        if (!makeGeneric) makeGeneric = p_class_get_method_from_name(current, "MakeGenericType", 1);
+        if (!typeClass && p_class_get_name && strcmp(p_class_get_name(current), "Type") == 0) typeClass = current;
+        if (makeGeneric && typeClass) break;
     }
-    if (!typeClass) return NULL;
+    if (!makeGeneric || !typeClass) return NULL;
     void *arrCls = p_array_class_get ? p_array_class_get(typeClass, 1) : NULL;
     if (!arrCls || !p_array_new_specific || !p_array_addr_with_size) return NULL;
     void *arr = p_array_new_specific(arrCls, (uintptr_t)count);
