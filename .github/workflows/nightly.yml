@@ -2,16 +2,6 @@ name: Build Nightly release
 
 on:
   workflow_dispatch:
-  push:
-    paths-ignore:
-      - 'docs/**'
-      - 'README.md'
-      - 'assets/**'
-      - '.github/workflows/**'
-      - 'demo/**'
-      - 'site/**'
-      - '.gitattributes'
-      - 'scripts/**'
 
 env:
   LZ4_REF: v1.10.0
