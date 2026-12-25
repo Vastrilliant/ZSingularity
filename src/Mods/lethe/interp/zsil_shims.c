@@ -388,6 +388,14 @@ static void harmony_scan_assembly(ZsilVm *vm, ZsilAssembly *assembly, HarmonyGro
     }
 }
 
+static void shim_short_type_name(const char *spec, char *out, size_t cap) {
+    const char *comma = spec ? strchr(spec, ',') : NULL;
+    size_t len = comma ? (size_t)(comma - spec) : (spec ? strlen(spec) : 0);
+    if (len >= cap) len = cap - 1;
+    if (spec && len > 0) memcpy(out, spec, len);
+    out[spec ? len : 0] = 0;
+}
+
 int zsil_harmony_patch_all(ZsilVm *vm) {
     if (!vm) return 0;
     HarmonyGroup *groups = NULL;
@@ -399,27 +407,41 @@ int zsil_harmony_patch_all(ZsilVm *vm) {
     int patched = 0;
     for (int i = 0; i < groupCount; i++) {
         HarmonyGroup *g = &groups[i];
+        char shortType[384];
+        shim_short_type_name(g->fullTypeName, shortType, sizeof(shortType));
         ZsilClass *targetCls = shim_resolve_type_spec(vm, g->fullTypeName);
         if (!targetCls || targetCls->kind != ZSIL_CLASS_HOST) {
-            zsil_shims_log(2, "Harmony target type %s is not available in IL2CPP", g->fullTypeName);
+            zsil_shims_log(2, "Harmony target type %s is not available in IL2CPP", shortType);
             continue;
         }
         if (!vm->host.find_method) {
-            zsil_shims_log(2, "Harmony cannot look up methods on %s", g->fullTypeName);
+            zsil_shims_log(2, "Harmony cannot look up methods on %s", shortType);
             continue;
         }
+        char label[512];
+        snprintf(label, sizeof(label), "%s.%s", shortType, g->methodName);
         void *methodHandle = NULL;
         ZsilStatus fst = vm->host.find_method(vm->host.user, targetCls->hostHandle, g->methodName, g->argCount, &methodHandle);
         if (fst != ZSIL_OK || !methodHandle) {
-            zsil_shims_log(2, "Harmony target method %s.%s/%d not found", g->fullTypeName, g->methodName, g->argCount);
+            char alt[256];
+            snprintf(alt, sizeof(alt), "get_%s", g->methodName);
+            fst = vm->host.find_method(vm->host.user, targetCls->hostHandle, alt, -1, &methodHandle);
+        }
+        if (fst != ZSIL_OK || !methodHandle) {
+            char alt[256];
+            snprintf(alt, sizeof(alt), "set_%s", g->methodName);
+            fst = vm->host.find_method(vm->host.user, targetCls->hostHandle, alt, -1, &methodHandle);
+        }
+        if (fst != ZSIL_OK || !methodHandle) {
+            zsil_shims_log(2, "Harmony target method %s/%d not found", label, g->argCount);
             continue;
         }
         if (zsil_hook_is_patched(methodHandle)) continue;
-        if (zsil_hook_install(vm, methodHandle, g->prefixes, g->prefixCount, g->postfixes, g->postfixCount)) {
+        if (zsil_hook_install(vm, methodHandle, label, g->prefixes, g->prefixCount, g->postfixes, g->postfixCount)) {
             patched++;
-            zsil_shims_log(1, "Harmony patched %s.%s (%d prefix, %d postfix)", g->fullTypeName, g->methodName, g->prefixCount, g->postfixCount);
+            zsil_shims_log(1, "Harmony patched %s (%d prefix, %d postfix)", label, g->prefixCount, g->postfixCount);
         } else {
-            zsil_shims_log(2, "Harmony could not patch %s.%s", g->fullTypeName, g->methodName);
+            zsil_shims_log(2, "Harmony could not patch %s", label);
         }
     }
     free(groups);
@@ -529,7 +551,22 @@ int zsil_shim_invoke(ZsilVm *vm, ZsilMethodInst *inst, const ZsilValue *thisVal,
     }
 
     if (owner->kind == ZSIL_CLASS_HOST) {
-        if (thisVal && thisVal->kind == ZSIL_V_OBJ && thisVal->v.p && strcmp(name, "Dispose") == 0) return 1;
+        if (thisVal && thisVal->kind == ZSIL_V_OBJ && thisVal->v.p) {
+            if (strcmp(name, "Dispose") == 0 || strcmp(name, "Reset") == 0) return 1;
+            if (strcmp(name, "MoveNext") == 0) {
+                if (outStatus) *outStatus = shim_ret_i4(outRet, 0);
+                return 1;
+            }
+            if (strcmp(name, "get_Current") == 0) {
+                if (outStatus) *outStatus = shim_ret_null(outRet);
+                return 1;
+            }
+            if (strcmp(name, "GetEnumerator") == 0) {
+                if (outRet) *outRet = *thisVal;
+                return 1;
+            }
+        }
+        return 0;
     }
     return 0;
 }

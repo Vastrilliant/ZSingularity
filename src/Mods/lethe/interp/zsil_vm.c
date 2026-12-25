@@ -286,13 +286,24 @@ ZsilStatus zsil_exec_method(ZsilVm *vm, ZsilMethodInst *inst, const ZsilValue *t
     } else if (zsil_shim_invoke(vm, inst, thisVal, args, argc, outRet, &shimStatus)) {
         st = shimStatus;
     } else if (method->isHost) {
-        st = zsil_host_invoke(vm, inst, thisVal, args, argc, outRet);
-        if (st == ZSIL_ERR_NOT_FOUND || st == ZSIL_ERR_HOST) {
+        if (thisVal && thisVal->kind == ZSIL_V_OBJ && thisVal->v.p) {
             int handled = 0;
             ZsilStatus bst = zsil_builtin_invoke(vm, inst, thisVal, args, argc, outRet, &handled);
-            if (handled && bst == ZSIL_OK) {
-                vm->error[0] = 0;
-                st = ZSIL_OK;
+            if (handled) {
+                st = bst;
+            } else {
+                zsil_set_error(vm, "cannot call IL2CPP method %s.%s on an interpreter object", owner && owner->typeName ? owner->typeName : "?", method->name ? method->name : "?");
+                st = ZSIL_ERR_UNSUPPORTED;
+            }
+        } else {
+            st = zsil_host_invoke(vm, inst, thisVal, args, argc, outRet);
+            if (st == ZSIL_ERR_NOT_FOUND || st == ZSIL_ERR_HOST) {
+                int handled = 0;
+                ZsilStatus bst = zsil_builtin_invoke(vm, inst, thisVal, args, argc, outRet, &handled);
+                if (handled && bst == ZSIL_OK) {
+                    vm->error[0] = 0;
+                    st = ZSIL_OK;
+                }
             }
         }
     } else if (method->isBuiltin || (owner && owner->kind == ZSIL_CLASS_BUILTIN)) {

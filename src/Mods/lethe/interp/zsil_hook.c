@@ -1,4 +1,5 @@
 #include "zsil_hook.h"
+#include "zsil_shims.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -176,29 +177,29 @@ static int hook_is_float(uint8_t et) {
     return et == 0x0C || et == 0x0D;
 }
 
-int zsil_hook_install(ZsilVm *vm, void *methodInfo, ZsilMethod **prefixes, int prefixCount, ZsilMethod **postfixes, int postfixCount) {
+int zsil_hook_install(ZsilVm *vm, void *methodInfo, const char *targetLabel, ZsilMethod **prefixes, int prefixCount, ZsilMethod **postfixes, int postfixCount) {
     if (!vm || !methodInfo) return 0;
     if (!gHookStubs[0] && !(gSiteInstaller || gPointerInstaller)) {
-        zsil_log(vm, 2, "native method hooks are not available on this platform");
+        zsil_shims_log(2, "%s: native method hooks are not available on this platform", targetLabel ? targetLabel : "?");
         return 0;
     }
     ZsilHostMethodInfo info;
     memset(&info, 0, sizeof(info));
     if (!vm->host.describe_method || vm->host.describe_method(vm->host.user, methodInfo, &info) != ZSIL_OK) {
-        zsil_log(vm, 2, "cannot patch method: description unavailable");
+        zsil_shims_log(2, "%s: method description unavailable", targetLabel ? targetLabel : "?");
         return 0;
     }
     if (info.paramCount > ZSIL_HOOK_MAX_PARAMS) {
-        zsil_log(vm, 2, "cannot patch method: too many parameters (%d)", info.paramCount);
+        zsil_shims_log(2, "%s: too many parameters (%d)", targetLabel ? targetLabel : "?", info.paramCount);
         return 0;
     }
     if (info.returnEt == 0x11 || info.returnEt == 0x15) {
-        zsil_log(vm, 2, "cannot patch method: value-type return is not supported");
+        zsil_shims_log(2, "%s: value-type return is not supported", targetLabel ? targetLabel : "?");
         return 0;
     }
     for (int i = 0; i < info.paramCount; i++) {
         if (info.params[i].et == 0x11 || info.params[i].et == 0x15) {
-            zsil_log(vm, 2, "cannot patch method: value-type parameter %d is not supported", i);
+            zsil_shims_log(2, "%s: value-type parameter %d is not supported", targetLabel ? targetLabel : "?", i);
             return 0;
         }
     }
@@ -208,13 +209,14 @@ int zsil_hook_install(ZsilVm *vm, void *methodInfo, ZsilMethod **prefixes, int p
         if (!zsil_hook_records[i]) { slot = i; break; }
     }
     if (slot < 0) {
-        zsil_log(vm, 2, "cannot patch method: hook stub table is full");
+        zsil_shims_log(2, "%s: hook stub table is full", targetLabel ? targetLabel : "?");
         return 0;
     }
     ZsilHookRecord *rec = (ZsilHookRecord *)zsil_arena_alloc(vm, sizeof(ZsilHookRecord));
     if (!rec) return 0;
     rec->vm = vm;
     rec->methodInfo = methodInfo;
+    rec->targetLabel = targetLabel && targetLabel[0] ? zsil_arena_strdup(vm, targetLabel) : NULL;
     rec->slot = slot;
     rec->isStatic = info.hasThis ? 0 : 1;
     rec->paramCount = info.paramCount;
@@ -256,11 +258,11 @@ int zsil_hook_install(ZsilVm *vm, void *methodInfo, ZsilMethod **prefixes, int p
     }
     if (!installed) {
         zsil_hook_records[slot] = NULL;
-        zsil_log(vm, 2, "could not install native hook for method");
+        zsil_shims_log(2, "%s: could not install native hook", targetLabel ? targetLabel : "?");
         return 0;
     }
     rec->original = original;
-    zsil_log(vm, 1, "installed native hook via %s", isSite ? "call site" : "method pointer");
+    zsil_shims_log(1, "%s: installed native hook via %s", targetLabel ? targetLabel : "?", isSite ? "call site" : "method pointer");
     gHookSlotCount++;
     return 1;
 }
@@ -375,6 +377,9 @@ int zsil_hook_before(ZsilHookRecord *rec, ZsilHookFrame *frame, uint64_t *stackA
     if (!rec || !rec->vm) return 1;
     rec->callCount++;
     ZsilVm *vm = rec->vm;
+    if (rec->callCount == 1) {
+        zsil_shims_log(1, "%s: hook invoked", rec->targetLabel ? rec->targetLabel : "?");
+    }
     static int nesting;
     if (nesting > 16) return 1;
     nesting++;
@@ -396,7 +401,7 @@ int zsil_hook_before(ZsilHookRecord *rec, ZsilHookFrame *frame, uint64_t *stackA
         ZsilStatus st = hook_invoke_patch(vm, rec, frame, targs, pm, &ret);
         if (st != ZSIL_OK) {
             const char *reason = st == ZSIL_ERR_THROWN ? zsil_exception_message(&vm->thrown) : vm->error;
-            zsil_log(vm, 2, "prefix %s failed: status %d %s", pm->name ? pm->name : "?", (int)st, reason ? reason : "");
+            zsil_shims_log(2, "%s: prefix %s failed: status %d %s", rec->targetLabel ? rec->targetLabel : "?", pm->name ? pm->name : "?", (int)st, reason ? reason : "");
             vm->hasThrown = 0;
             return 1;
         }
@@ -438,7 +443,7 @@ void zsil_hook_after(ZsilHookRecord *rec, ZsilHookFrame *frame) {
             ZsilStatus st = hook_invoke_patch(vm, rec, frame, targs, rec->postfixes[i], &ret);
             if (st != ZSIL_OK) {
                 const char *reason = st == ZSIL_ERR_THROWN ? zsil_exception_message(&vm->thrown) : vm->error;
-                zsil_log(vm, 2, "postfix %s failed: status %d %s", rec->postfixes[i]->name ? rec->postfixes[i]->name : "?", (int)st, reason ? reason : "");
+                zsil_shims_log(2, "%s: postfix %s failed: status %d %s", rec->targetLabel ? rec->targetLabel : "?", rec->postfixes[i]->name ? rec->postfixes[i]->name : "?", (int)st, reason ? reason : "");
                 vm->hasThrown = 0;
             }
         }
