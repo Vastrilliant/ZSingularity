@@ -3,6 +3,8 @@
 #import "UIInternal.h"
 
 @interface UserInterface (Mods)
+- (UIView *)zs_makeLetheEnableCard;
+- (UIView *)zs_makeLetheSettingsCard;
 - (void)loadModsTapped;
 - (void)zs_presentLoadModsPickerIntoFolder:(NSString *)folderName;
 - (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls;

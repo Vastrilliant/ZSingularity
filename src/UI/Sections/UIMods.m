@@ -1448,6 +1448,51 @@ static ModAssetLibraryEntry *zs_mods_entry_placeholder_for_path(NSString *path) 
     [presenter presentViewController:alert animated:YES completion:nil];
 }
 
+#pragma mark Lethe
+
+- (UIView *)zs_makeLetheEnableCard {
+    UIButton *button = zs_make_grouped_action_button(@"Enable Lethe", [UIColor colorWithRed:0.55 green:0.42 blue:1.0 alpha:1.0]);
+    [button addTarget:self action:@selector(zs_enableLetheTapped:) forControlEvents:UIControlEventTouchUpInside];
+    UIView *card = zs_make_grouped_action_card(@[button]);
+    card.layer.borderWidth = 1;
+    card.layer.borderColor = [zs_accent_green_color() colorWithAlphaComponent:0.2].CGColor;
+    return card;
+}
+
+- (UIView *)zs_makeLetheSettingsCard {
+    UIButton *button = zs_make_grouped_action_button(@"Disable Lethe", zs_stored_backups_red_color());
+    [button addTarget:self action:@selector(zs_disableLetheTapped) forControlEvents:UIControlEventTouchUpInside];
+    UIView *card = zs_make_grouped_action_card(@[button]);
+    card.layer.borderWidth = 1;
+    card.layer.borderColor = [zs_accent_green_color() colorWithAlphaComponent:0.2].CGColor;
+    return card;
+}
+
+- (void)zs_enableLetheTapped:(UIButton *)sender {
+    UIViewController *presenter = zs_key_window().rootViewController;
+    if (!presenter) return;
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Enable Lethe"
+                                                                   message:@"Sign in to Lethe with Discord to continue."
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    __weak typeof(self) weakSelf = self;
+    __weak UIButton *weakSender = sender;
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Sign In" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        weakSender.enabled = NO;
+        [LetheAuth signInWithCompletion:^(BOOL success, NSString *message) {
+            weakSender.enabled = YES;
+            if (success) [LetheRedirect setModeRequested:YES];
+            [weakSelf zs_presentModsAlertWithTitle:@"Lethe" message:message offersRestart:success];
+        }];
+    }]];
+    [presenter presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)zs_disableLetheTapped {
+    [LetheRedirect setModeRequested:NO];
+    [self zs_presentModsAlertWithTitle:@"Lethe" message:@"Restart the game to disable Lethe." offersRestart:YES];
+}
+
 #pragma mark Mods Library
 
 - (void)zs_promptForModFolderNameWithTitle:(NSString *)title

@@ -5,7 +5,7 @@ NS_ASSUME_NONNULL_BEGIN
 @interface LetheAuth : NSObject
 
 + (nullable NSString *)token;
-+ (void)signInWithCompletion:(void (^)(NSString *message))completion;
++ (void)signInWithCompletion:(void (^)(BOOL success, NSString *message))completion;
 
 @end
 

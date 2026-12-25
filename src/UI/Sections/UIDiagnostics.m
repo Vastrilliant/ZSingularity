@@ -753,7 +753,7 @@ static BOOL zs_syslog_command_takes_arguments(NSString *name) {
         [self zs_showSyslogToastWithText:requested ? @"Lethe Mode on after restart" : @"Lethe Mode off after restart"];
     } else if ([name isEqualToString:@"/lethelogin"]) {
         __weak typeof(self) weakSelf = self;
-        [LetheAuth signInWithCompletion:^(NSString *message) {
+        [LetheAuth signInWithCompletion:^(BOOL success, NSString *message) {
             [weakSelf zs_showSyslogToastWithText:message];
         }];
     } else if ([name isEqualToString:@"/keepalive"]) {

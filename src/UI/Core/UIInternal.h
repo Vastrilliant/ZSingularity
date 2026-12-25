@@ -24,6 +24,8 @@
 #import "IL2CppIntrospection.h"
 #import "Dumper/Dumper.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#import "LetheRedirect.h"
+#import "LetheAuth.h"
 #import "GifTint.h"
 #import "Logo.h"
 #import "DonatedHeap.h"

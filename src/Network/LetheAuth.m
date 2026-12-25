@@ -18,13 +18,14 @@ static NSDictionary *LAKeychainQuery(void) {
              (__bridge id)kSecAttrAccount: @"token"};
 }
 
-static void LAStoreToken(NSString *token) {
+static BOOL LAStoreToken(NSString *token) {
     SecItemDelete((__bridge CFDictionaryRef)LAKeychainQuery());
     NSMutableDictionary *item = [LAKeychainQuery() mutableCopy];
     item[(__bridge id)kSecValueData] = [token dataUsingEncoding:NSUTF8StringEncoding];
     item[(__bridge id)kSecAttrAccessible] = (__bridge id)kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly;
     OSStatus status = SecItemAdd((__bridge CFDictionaryRef)item, NULL);
     if (status != errSecSuccess) ZLog(@"[Lethe] token not saved, keychain status %d", (int)status);
+    return status == errSecSuccess;
 }
 
 static BOOL LAIsExpired(NSString *token) {
@@ -54,7 +55,7 @@ static UIViewController *LATopController(void) {
     return controller;
 }
 
-static void LAPoll(NSString *sessionID, NSInteger attempt, UIViewController *browser, void (^completion)(NSString *)) {
+static void LAPoll(NSString *sessionID, NSInteger attempt, UIViewController *browser, void (^completion)(BOOL, NSString *)) {
     NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:
         [NSURL URLWithString:[kLetheAuthBase stringByAppendingString:@"/token/poll"]]];
     request.HTTPMethod = @"POST";
@@ -66,11 +67,17 @@ static void LAPoll(NSString *sessionID, NSInteger attempt, UIViewController *bro
         NSString *token = [json isKindOfClass:NSDictionary.class] ? json[@"token"] : nil;
         dispatch_async(dispatch_get_main_queue(), ^{
             if ([token isKindOfClass:NSString.class] && token.length) {
-                LAStoreToken(token);
-                [browser dismissViewControllerAnimated:YES completion:nil];
-                completion(@"Signed in to Lethe, restart the game");
+                BOOL saved = LAStoreToken(token);
+                NSString *message = saved ? @"Signed in to Lethe, restart the game" : @"Could not save the Lethe sign-in";
+                if (browser.presentingViewController) {
+                    [browser dismissViewControllerAnimated:YES completion:^{ completion(saved, message); }];
+                } else {
+                    completion(saved, message);
+                }
+            } else if (!browser.presentingViewController) {
+                completion(NO, @"Lethe sign-in cancelled");
             } else if (attempt >= kLetheAuthAttempts) {
-                completion(@"Lethe sign-in timed out");
+                [browser dismissViewControllerAnimated:YES completion:^{ completion(NO, @"Lethe sign-in timed out"); }];
             } else {
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
                     LAPoll(sessionID, attempt + 1, browser, completion);
@@ -91,12 +98,12 @@ static void LAPoll(NSString *sessionID, NSInteger attempt, UIViewController *bro
     return LAIsExpired(token) ? nil : token;
 }
 
-+ (void)signInWithCompletion:(void (^)(NSString *))completion {
++ (void)signInWithCompletion:(void (^)(BOOL, NSString *))completion {
     dlopen("/System/Library/Frameworks/SafariServices.framework/SafariServices", RTLD_LAZY);
     Class browserClass = NSClassFromString(@"SFSafariViewController");
     UIViewController *top = LATopController();
     if (!browserClass || !top) {
-        completion(@"Could not open the sign-in page");
+        completion(NO, @"Could not open the sign-in page");
         return;
     }
 
