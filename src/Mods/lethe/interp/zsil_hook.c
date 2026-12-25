@@ -23,6 +23,7 @@ static ZsilHookInstallerFn gSiteInstaller;
 static ZsilHookInstallerFn gPointerInstaller;
 static ZsilHookInstallerFn gInlineInstaller;
 static int gInlineEnabled = 1;
+static const char *gInlineFailReason;
 
 void *zsil_hook_records[ZSIL_HOOK_STUB_COUNT];
 
@@ -531,6 +532,7 @@ static int hook_inline_install(void *target, void *replacement, void **outOrigin
 
 static int hook_try_inline(void *methodInfo, void *stub, void **outOriginal)
 {
+    gInlineFailReason = NULL;
     if (!methodInfo || !gInlineEnabled) return 0;
     if (gInlineInstaller) {
         void *target = *(void **)methodInfo;
@@ -549,6 +551,7 @@ static int hook_try_inline(void *methodInfo, void *stub, void **outOriginal)
             *outOriginal = original;
             return 1;
         }
+        if (!gInlineFailReason) gInlineFailReason = "unsupported entry";
     }
 #endif
     return 0;
@@ -617,6 +620,8 @@ int zsil_hook_install(ZsilVm *vm, void *methodInfo, void *klassHandle, const cha
     if (hook_try_inline(methodInfo, stub, &original) && original) {
         installed = 1;
         mode = "inline patch";
+    } else if (gInlineFailReason) {
+        zsil_shims_log(1, "%s: inline patch unavailable (%s)", targetLabel ? targetLabel : "?", gInlineFailReason);
     }
     if (!installed) {
         original = NULL;
