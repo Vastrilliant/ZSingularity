@@ -1,8 +1,11 @@
 #import "LetheMods.h"
+#import "LetheScripts.h"
 #import "Mods.h"
 #import "Hook.h"
 #import "IL2CppIntrospection.h"
 #import "ZTweakLog.h"
+
+#import <dlfcn.h>
 
 NSNotificationName const ZSLetheModsDidChangeNotification = @"ZSLetheModsDidChange";
 
@@ -25,16 +28,15 @@ typedef int32_t (*LMCountFunction)(void *, const void *);
 typedef void *(*LMDataFunction)(void *, int32_t, const void *);
 
 typedef struct {
-    const char *className;
+    void *klass;
     const void *getDataClass;
+    const void *countMethod;
     LMCountFunction count;
     LMDataFunction data;
 } LMSource;
 
-static LMSource gSources[2] = {
-    {"StringStaticDataJson", NULL, NULL, NULL},
-    {"LegacyStaticDataJson", NULL, NULL, NULL},
-};
+static LMSource gSources[8];
+static size_t gSourceCount;
 
 static NSMutableDictionary<NSString *, NSDictionary *> *gContent;
 static NSMutableSet<NSString *> *gServed;
@@ -181,7 +183,11 @@ static NSDictionary *LMContent(NSString *dataClass) {
 
         NSMutableArray<NSString *> *files = [NSMutableArray array];
         NSMutableSet<NSString *> *ids = [NSMutableSet set];
-        for (NSDictionary *file in [LMFilesForKind(dataClass, [LetheMods mods]) reverseObjectEnumerator]) {
+        NSArray<NSDictionary *> *mods = [LetheMods mods];
+        NSMutableArray *sources = [LMFilesForKind(dataClass, mods) mutableCopy];
+        NSString *underscored = [dataClass stringByReplacingOccurrencesOfString:@"-" withString:@"_"];
+        if (![underscored isEqualToString:dataClass]) [sources addObjectsFromArray:LMFilesForKind(underscored, mods)];
+        for (NSDictionary *file in [sources reverseObjectEnumerator]) {
             if (![file isKindOfClass:NSDictionary.class] || ![file[@"list"] isKindOfClass:NSArray.class]) continue;
             NSMutableArray *list = [NSMutableArray array];
             for (id entry in [file[@"list"] reverseObjectEnumerator]) {
@@ -244,21 +250,31 @@ static NSDictionary *LMContentForSource(LMSource *source, void *instance, NSStri
     return LMContent(dataClass);
 }
 
-static int32_t LMCount(LMSource *source, void *instance, const void *method) {
+static LMSource *LMSourceForInstance(void *instance) {
+    void *klass = [IL2CppBridge classOfInstance:instance];
+    for (size_t i = 0; i < gSourceCount; i++) {
+        if (gSources[i].klass == klass) return &gSources[i];
+    }
+    return &gSources[0];
+}
+
+static int32_t LMCount(void *instance, const void *method) {
+    LMSource *source = LMSourceForInstance(instance);
     int32_t count = source->count(instance, method);
     @autoreleasepool {
         return count + (int32_t)[LMContentForSource(source, instance, NULL)[@"files"] count];
     }
 }
 
-static void *LMData(LMSource *source, void *instance, int32_t index, const void *method) {
+static void *LMData(void *instance, int32_t index, const void *method) {
+    LMSource *source = LMSourceForInstance(instance);
     @autoreleasepool {
         NSString *dataClass = nil;
         NSDictionary *content = LMContentForSource(source, instance, &dataClass);
         NSArray<NSString *> *files = content[@"files"];
         if (!files.count) return source->data(instance, index, method);
 
-        int32_t count = source->count(instance, method);
+        int32_t count = source->count(instance, source->countMethod);
         if (index < count) return LMWithoutOverridden(source->data(instance, index, method), content[@"ids"]);
         if (index - count >= (int32_t)files.count) return source->data(instance, index, method);
 
@@ -272,32 +288,72 @@ static void *LMData(LMSource *source, void *instance, int32_t index, const void 
     }
 }
 
-static int32_t LMStringCount(void *instance, const void *method) { return LMCount(&gSources[0], instance, method); }
-static void *LMStringData(void *instance, int32_t index, const void *method) { return LMData(&gSources[0], instance, index, method); }
-static int32_t LMLegacyCount(void *instance, const void *method) { return LMCount(&gSources[1], instance, method); }
-static void *LMLegacyData(void *instance, int32_t index, const void *method) { return LMData(&gSources[1], instance, index, method); }
-
 static void LMHookStaticData(void) {
-    void *counts[] = { (void *)LMStringCount, (void *)LMLegacyCount };
-    void *datas[] = { (void *)LMStringData, (void *)LMLegacyData };
-    for (size_t i = 0; i < 2; i++) {
-        LMSource *source = &gSources[i];
-        void *klass = [IL2CppBridge classNamed:source->className inNamespace:"LimbusCompany.StaticDataLibs" assemblyContains:"Assembly-CSharp"];
-        const void *getDataClass = klass ? [IL2CppBridge methodOnClass:klass name:"GetDataClass" argCount:0] : NULL;
-        const void *getCount = klass ? [IL2CppBridge methodOnClass:klass name:"GetCount" argCount:0] : NULL;
-        const void *getData = klass ? [IL2CppBridge methodOnClass:klass name:"GetDataByIndex" argCount:1] : NULL;
-        if (!getDataClass || !getCount || !getData) {
-            ZLog(@"[Lethe] %s: members not found (class=%p)", source->className, klass);
-            continue;
-        }
-        source->getDataClass = getDataClass;
-        source->count = (LMCountFunction)*(void * const *)getCount;
-        source->data = (LMDataFunction)*(void * const *)getData;
-        BOOL data = zs_hook_il2cpp_virtual(klass, getData, datas[i], NULL);
-        BOOL count = data && zs_hook_il2cpp_virtual(klass, getCount, counts[i], NULL);
-        ZLog(@"[Lethe] %s hooked (count=%d data=%d)", source->className, count, data);
-        gContentHooked = gContentHooked || count;
+    void *managerClass = [IL2CppBridge classNamed:"StaticDataManager" inNamespace:"" assemblyContains:"Assembly-CSharp"];
+    const void *load = managerClass ? [IL2CppBridge methodOnClass:managerClass name:"LoadStaticDataFromJsonFile" argCount:1] : NULL;
+    const void *parameter = load ? [IL2CppBridge paramTypeForMethod:load index:0] : NULL;
+    void *interface = parameter ? [IL2CppBridge classFromType:parameter] : NULL;
+
+    const void *(*returnType)(const void *) = dlsym(RTLD_DEFAULT, "il2cpp_method_get_return_type");
+    int (*typeKind)(const void *) = dlsym(RTLD_DEFAULT, "il2cpp_type_get_type");
+    void *(*domainGet)(void) = dlsym(RTLD_DEFAULT, "il2cpp_domain_get");
+    void **(*getAssemblies)(void *, size_t *) = dlsym(RTLD_DEFAULT, "il2cpp_domain_get_assemblies");
+    void *(*getImage)(void *) = dlsym(RTLD_DEFAULT, "il2cpp_assembly_get_image");
+    const char *(*imageName)(void *) = dlsym(RTLD_DEFAULT, "il2cpp_image_get_name");
+    size_t (*classCount)(void *) = dlsym(RTLD_DEFAULT, "il2cpp_image_get_class_count");
+    void *(*classAt)(void *, size_t) = dlsym(RTLD_DEFAULT, "il2cpp_image_get_class");
+    bool (*assignable)(void *, void *) = dlsym(RTLD_DEFAULT, "il2cpp_class_is_assignable_from");
+    if (!interface || !returnType || !typeKind || !domainGet || !getAssemblies || !getImage || !imageName || !classCount || !classAt || !assignable) {
+        ZLog(@"[Lethe] static data loader not found (manager=%p load=%p interface=%p)", managerClass, load, interface);
+        return;
     }
+
+    const int kString = 0x0e;
+    const int kInt32 = 0x08;
+    const char *dataClassName = NULL;
+    const char *countName = NULL;
+    const char *dataName = NULL;
+    void *iterator = NULL;
+    const void *member;
+    while ((member = [IL2CppBridge nextMethodOnClass:interface iterator:&iterator])) {
+        int kind = typeKind(returnType(member));
+        uint32_t arguments = [IL2CppBridge paramCountOfMethod:member];
+        if (arguments == 0 && kind == kString) dataClassName = [IL2CppBridge nameOfMethod:member];
+        else if (arguments == 0 && kind == kInt32) countName = [IL2CppBridge nameOfMethod:member];
+        else if (arguments == 1 && kind == kString) dataName = [IL2CppBridge nameOfMethod:member];
+    }
+    if (!dataClassName || !countName || !dataName) {
+        ZLog(@"[Lethe] static data interface has an unexpected shape");
+        return;
+    }
+
+    size_t assemblyCount = 0;
+    void **assemblies = getAssemblies(domainGet(), &assemblyCount);
+    for (size_t i = 0; i < assemblyCount; i++) {
+        void *image = getImage(assemblies[i]);
+        if (!strstr(imageName(image), "Assembly-CSharp")) continue;
+        size_t count = classCount(image);
+        for (size_t j = 0; j < count && gSourceCount < sizeof(gSources) / sizeof(gSources[0]); j++) {
+            void *klass = classAt(image, j);
+            if (!klass || klass == interface || !assignable(interface, klass)) continue;
+            const void *getDataClass = [IL2CppBridge methodOnClass:klass name:dataClassName argCount:0];
+            const void *getCount = [IL2CppBridge methodOnClass:klass name:countName argCount:0];
+            const void *getData = [IL2CppBridge methodOnClass:klass name:dataName argCount:1];
+            if (!getDataClass || !getCount || !getData) continue;
+
+            LMSource *source = &gSources[gSourceCount++];
+            source->klass = klass;
+            source->getDataClass = getDataClass;
+            source->countMethod = getCount;
+            source->count = (LMCountFunction)*(void * const *)getCount;
+            source->data = (LMDataFunction)*(void * const *)getData;
+            BOOL data = zs_hook_il2cpp_virtual(klass, getData, (void *)LMData, NULL);
+            BOOL counted = data && zs_hook_il2cpp_virtual(klass, getCount, (void *)LMCount, NULL);
+            ZLog(@"[Lethe] static data source %lu hooked (count=%d data=%d)", (unsigned long)gSourceCount, counted, data);
+            gContentHooked = gContentHooked || counted;
+        }
+    }
+    if (!gSourceCount) ZLog(@"[Lethe] no static data sources found");
 }
 
 static void *LMInvoke(void *instance, void *klass, const char *name, int argCount, void **args) {
@@ -340,9 +396,15 @@ static NSString *LMMatchingFolder(NSString *parent, NSString *name) {
 
 static NSUInteger LMApplyTextFile(void *textData, NSString *listName, NSDictionary *entries) {
     NSString *property = [listName isEqualToString:@"bufffAbilityList"] ? @"buffAbilityList" : listName;
-    void *list = LMGet(textData, [@"get__" stringByAppendingString:property].UTF8String);
-    void *dictionary = LMGet(list, "get__dic");
-    if (!dictionary) return 0;
+    if (!property.length) return 0;
+    NSString *getter = [NSString stringWithFormat:@"get_%@%@", [property substringToIndex:1].uppercaseString, [property substringFromIndex:1]];
+    void *list = LMGet(textData, getter.UTF8String);
+    int32_t offset = list ? [IL2CppBridge fieldOffsetOnClass:[IL2CppBridge classOfInstance:list] name:"_dic"] : -1;
+    void *dictionary = offset >= 0 ? *(void **)((uint8_t *)list + offset) : NULL;
+    if (!dictionary) {
+        ZLog(@"[Lethe] text list %@ is not available (list=%p offset=%d)", listName, list, offset);
+        return 0;
+    }
 
     void *dictionaryClass = [IL2CppBridge classOfInstance:dictionary];
     const void *setItem = [IL2CppBridge methodOnClass:dictionaryClass name:"set_Item" argCount:2];
@@ -372,9 +434,12 @@ static void LMApplyText(void) {
     }
     if (!mods.count) return;
 
-    void *textClass = [IL2CppBridge classNamed:"TextDataSet" inNamespace:"" assemblyContains:"Assembly-CSharp"];
+    void *textClass = [IL2CppBridge classNamed:"TextDataManager" inNamespace:"" assemblyContains:"Assembly-CSharp"];
     void *textData = LMInvoke(NULL, textClass, "get_Instance", 0, NULL);
-    if (!textData) return;
+    if (!textData) {
+        ZLog(@"[Lethe] text data is not available yet (class=%p)", textClass);
+        return;
+    }
 
     NSString *language = LMLanguage();
     NSFileManager *fm = NSFileManager.defaultManager;
@@ -596,6 +661,7 @@ static void LMChanged(void) {
     dispatch_once(&onceToken, ^{
         zs_on_unity_ready(^{
             LMHookStaticData();
+            zs_lethe_scripts_install();
         });
         zs_on_scene_changed(^(int32_t state, int32_t previousState) {
             dispatch_async(dispatch_get_main_queue(), ^{

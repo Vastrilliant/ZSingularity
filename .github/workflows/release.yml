@@ -255,6 +255,7 @@ jobs:
             Astc.o \
             astcenc-obj/*.o \
             src/Mods/LetheMods.m \
+            src/Mods/LetheScripts.m \
             src/Network/LetheAuth.m \
             src/Network/LetheRedirect.m \
             src/Network/PatchManifestNetwork.m \
