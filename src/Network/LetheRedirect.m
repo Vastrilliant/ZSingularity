@@ -425,7 +425,7 @@ static NSData *LRMatchPacketID(NSData *data, NSNumber *packetID) {
         NSDictionary *packet = [NSJSONSerialization JSONObjectWithData:body options:0 error:nil];
         if (![packet isKindOfClass:NSDictionary.class]) return [self fail:@"body is not a JSON object"];
         packetID = packet[@"packetId"];
-        if ([lower hasSuffix:@"/login/signinasgoogle"] || [lower hasSuffix:@"/login/signinasapple"]) {
+        if ([lower hasSuffix:@"/login/signinasgoogle"] || [lower hasSuffix:@"/login/signinasapple"] || [lower hasSuffix:@"/login/signinasguest"]) {
             body = LRSteamLogin(packet);
             if (!body) return [self fail:@"no valid Lethe token, run /lethelogin"];
             path = @"/login/SignInAsSteam";
