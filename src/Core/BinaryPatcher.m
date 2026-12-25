@@ -1,5 +1,7 @@
 #import "BinaryPatcher.h"
 #import "ZTweakLog.h"
+#import "IL2CppIntrospection.h"
+#import <dlfcn.h>
 #import <mach-o/dyld.h>
 #import <sys/stat.h>
 #import <sys/mman.h>
@@ -159,6 +161,21 @@ static const char *const kZSBPHookHexes[] = {
 };
 
 #define ZSBP_HOOK_COUNT 12
+
+typedef struct {
+    const char *namespaze;
+    const char *className;
+    const char *methodName;
+    int argCount;
+} ZSBPNamedHook;
+
+static const ZSBPNamedHook kZSBPNamedHooks[] = {
+    {"", "SkillModel", "GetSkillSprite", 0},
+    {"BattleUI.BattleUnit", "SkillIconUI", "SetIcon", 2},
+    {"BattleUI.Operation", "OperationSkillSlot", "SetSkill", 2},
+};
+
+#define ZSBP_NAMED_COUNT ((int)(sizeof(kZSBPNamedHooks) / sizeof(kZSBPNamedHooks[0])))
 
 static const char kZSBPLocGd[] =
     "a9bc5ff8a90157f6a9024ff4a9037bfd910003fdaa0003f39000001439400288"
@@ -741,6 +758,38 @@ static void zsbp_add_problem(ZSBPResult *r, const char *name, const char *text) 
     zsbp_list_add(&r->problems, line);
 }
 
+static void zsbp_resolve_named(uintptr_t *addresses) {
+    void (^resolve)(void) = ^{
+        for (int i = 0; i < ZSBP_NAMED_COUNT; i++) {
+            const ZSBPNamedHook *hook = &kZSBPNamedHooks[i];
+            void *klass = [IL2CppBridge classNamed:hook->className
+                                       inNamespace:hook->namespaze
+                                  assemblyContains:"Assembly-CSharp"];
+            const void *method = klass ? [IL2CppBridge methodOnClass:klass name:hook->methodName argCount:hook->argCount] : NULL;
+            addresses[i] = method ? (uintptr_t)*(void * const *)method : 0;
+        }
+    };
+    if (NSThread.isMainThread) resolve();
+    else dispatch_sync(dispatch_get_main_queue(), resolve);
+}
+
+static bool zsbp_named_hit(ZSBPBuf b, const ZSBPLayout *layout, const ZSBPSegment *text, uintptr_t address, ZSBPHookHit *hit) {
+    Dl_info info;
+    if (!address || !dladdr((const void *)address, &info) || !info.dli_fname || !info.dli_fbase) return false;
+    const char *slash = strrchr(info.dli_fname, '/');
+    if (strcmp(slash ? slash + 1 : info.dli_fname, "UnityFramework") != 0) return false;
+    uint64_t offset;
+    if (!zsbp_va_to_off(layout, text->vmaddr + (address - (uintptr_t)info.dli_fbase), &offset)) return false;
+    if (!zsbp_has(b, offset, ZSBP_STUB_WORDS * 4)) return false;
+    bool patched = zsbp_existing_cave(b, layout, text, offset);
+    if (!patched && memcmp(b.p + offset, (const void *)address, ZSBP_STUB_WORDS * 4) != 0) return false;
+    memset(hit, 0, sizeof(*hit));
+    hit->offset = offset;
+    hit->pristine = !patched;
+    for (int k = 0; k < ZSBP_STUB_WORDS; k++) hit->words[k] = zsbp_u32(b, offset + k * 4);
+    return true;
+}
+
 static void zsbp_find_hooks(ZSBPBuf b, ZSBPResult *r) {
     zsbp_result_init(r, "missing");
     ZSBPLayout *layout = malloc(sizeof(ZSBPLayout));
@@ -840,39 +889,53 @@ static void zsbp_find_hooks(ZSBPBuf b, ZSBPResult *r) {
             caveVa += ZSBP_CAVE_STRIDE;
         }
 
-        for (int t = 0; t < ZSBP_HOOK_COUNT; t++) {
-            const char *name = kZSBPHookNames[t];
-            ZSBPHookHit *found = malloc((hits[t].count ? hits[t].count : 1) * sizeof(ZSBPHookHit));
-            size_t foundCount = 0;
-            if (!found) continue;
-            for (size_t h = 0; h < hits[t].count; h++) {
-                ZSBPHookHit *hit = &hits[t].items[h];
-                if (hit->pristine || zsbp_existing_cave(b, layout, text, hit->offset)) found[foundCount++] = *hit;
-            }
-            if (foundCount > 1) {
-                int best = found[0].miss * 1000 + found[0].sMiss;
-                for (size_t h = 1; h < foundCount; h++) {
-                    int rank = found[h].miss * 1000 + found[h].sMiss;
-                    if (rank < best) best = rank;
+        uintptr_t addresses[ZSBP_NAMED_COUNT] = {0};
+        zsbp_resolve_named(addresses);
+
+        for (int t = 0; t < ZSBP_HOOK_COUNT + ZSBP_NAMED_COUNT; t++) {
+            int named = t - ZSBP_HOOK_COUNT;
+            char label[96];
+            if (named >= 0) snprintf(label, sizeof(label), "%s.%s", kZSBPNamedHooks[named].className, kZSBPNamedHooks[named].methodName);
+            const char *name = named >= 0 ? label : kZSBPHookNames[t];
+            ZSBPHookHit hit;
+            if (named >= 0) {
+                if (!zsbp_named_hit(b, layout, text, addresses[named], &hit)) {
+                    zsbp_add_problem(r, name, "not found in the running game");
+                    continue;
                 }
-                size_t kept = 0;
-                for (size_t h = 0; h < foundCount; h++) {
-                    if (found[h].miss * 1000 + found[h].sMiss == best) found[kept++] = found[h];
+            } else {
+                ZSBPHookHit *found = malloc((hits[t].count ? hits[t].count : 1) * sizeof(ZSBPHookHit));
+                size_t foundCount = 0;
+                if (!found) continue;
+                for (size_t h = 0; h < hits[t].count; h++) {
+                    ZSBPHookHit *hit = &hits[t].items[h];
+                    if (hit->pristine || zsbp_existing_cave(b, layout, text, hit->offset)) found[foundCount++] = *hit;
                 }
-                foundCount = kept;
-            }
-            if (foundCount == 0) {
-                zsbp_add_problem(r, name, "not found");
+                if (foundCount > 1) {
+                    int best = found[0].miss * 1000 + found[0].sMiss;
+                    for (size_t h = 1; h < foundCount; h++) {
+                        int rank = found[h].miss * 1000 + found[h].sMiss;
+                        if (rank < best) best = rank;
+                    }
+                    size_t kept = 0;
+                    for (size_t h = 0; h < foundCount; h++) {
+                        if (found[h].miss * 1000 + found[h].sMiss == best) found[kept++] = found[h];
+                    }
+                    foundCount = kept;
+                }
+                if (foundCount == 0) {
+                    zsbp_add_problem(r, name, "not found");
+                    free(found);
+                    continue;
+                }
+                if (foundCount > 1) {
+                    zsbp_add_problem(r, name, "ambiguous");
+                    free(found);
+                    continue;
+                }
+                hit = found[0];
                 free(found);
-                continue;
             }
-            if (foundCount > 1) {
-                zsbp_add_problem(r, name, "ambiguous");
-                free(found);
-                continue;
-            }
-            ZSBPHookHit hit = found[0];
-            free(found);
             if (!hit.pristine) {
                 zsbp_list_add(&r->already, name);
                 continue;

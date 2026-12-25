@@ -55,6 +55,11 @@ static NSMutableSet<NSString *> *gTextMissingLists;
 static NSDictionary<NSString *, NSString *> *gSpritePaths;
 static NSMutableDictionary<NSString *, NSValue *> *gSprites;
 static NSMutableSet<NSString *> *gSpritesShown;
+static BOOL gSpriteHooked;
+
+static void *(*gOrigGetSkillSprite)(void *, void *, void *, void *, void *, void *);
+static void (*gOrigSetIcon)(void *, void *, void *, void *, void *, void *);
+static void (*gOrigSetSkill)(void *, void *, void *, void *, void *, void *);
 
 static BOOL LMValidKind(NSString *kind) {
     static NSRegularExpression *pattern;
@@ -547,12 +552,6 @@ static void *LMField(void *instance, const char *name) {
     return offset >= 0 ? *(void **)((uint8_t *)instance + offset) : NULL;
 }
 
-static int32_t LMIntField(void *instance, const char *name) {
-    if (!instance) return 0;
-    int32_t offset = [IL2CppBridge fieldOffsetOnClass:[IL2CppBridge classOfInstance:instance] name:name];
-    return offset >= 0 ? *(int32_t *)((uint8_t *)instance + offset) : 0;
-}
-
 static void LMRetainUnityObject(void *object) {
     uintptr_t (*gcHandle)(void *, bool) = dlsym(RTLD_DEFAULT, "il2cpp_gchandle_new");
     if (gcHandle) gcHandle(object, false);
@@ -693,53 +692,6 @@ static void LMShowSprite(void *image, NSString *key, NSString *origin) {
     }
 }
 
-static void LMForEachLive(const char *className, const char *namespaze, void (^block)(void *instance)) {
-    void *klass = [IL2CppBridge classNamed:className inNamespace:namespaze assemblyContains:"Assembly-CSharp"];
-    void *type = klass ? [IL2CppBridge reflectionTypeForClass:klass] : NULL;
-    void *resources = [IL2CppBridge classNamed:"Resources" inNamespace:"UnityEngine" assemblyContains:"CoreModule"];
-    if (!type || !resources) return;
-    void *args[] = { type };
-    void *array = LMInvoke(NULL, resources, "FindObjectsOfTypeAll", 1, args);
-    if (!array) return;
-    uintptr_t count = *(uintptr_t *)((uint8_t *)array + 0x18);
-    void **items = (void **)((uint8_t *)array + 0x20);
-    for (uintptr_t i = 0; i < count; i++) {
-        if (LMAlive(items[i])) block(items[i]);
-    }
-}
-
-static void LMApplySprites(void) {
-    if (!gSpritePaths.count) return;
-    NSMutableSet<NSValue *> *handled = [NSMutableSet set];
-    void (^show)(void *, NSString *, NSString *) = ^(void *image, NSString *key, NSString *origin) {
-        NSValue *identity = [NSValue valueWithPointer:image];
-        if (!image || !key || [handled containsObject:identity]) return;
-        [handled addObject:identity];
-        LMShowSprite(image, key, origin);
-    };
-
-    LMForEachLive("UnitInformationSkillSlot", "", ^(void *slot) {
-        void *box = LMField(slot, "_skillBoxData");
-        if (!box) return;
-        NSString *key = LMSpriteKeyForSkill(LMField(box, "skillModel"));
-        if (!key) {
-            int32_t offset = [IL2CppBridge fieldOffsetOnClass:[IL2CppBridge classOfInstance:box] name:"skillUIData"];
-            if (offset >= 0) key = LMSpriteKeyForID(*(int32_t *)((uint8_t *)box + offset));
-        }
-        show(LMField(LMField(LMField(slot, "_skillIcon"), "_skillIconUI"), "img_skillIcon"), key, @"skill info");
-    });
-    LMForEachLive("SkillIconUIButton", "", ^(void *button) {
-        show(LMField(LMField(button, "_skillIcon"), "img_skillIcon"),
-             LMSpriteKeyForSkill(LMField(button, "_skillModel")), @"skill button");
-    });
-    LMForEachLive("OperationSkillSlot", "BattleUI.Operation", ^(void *slot) {
-        show(LMField(slot, "img_skillIcon"), LMSpriteKeyForSkill(LMField(slot, "_skill")), @"battle slot");
-    });
-    LMForEachLive("SkillIconUI", "BattleUI.BattleUnit", ^(void *icon) {
-        show(LMField(icon, "img_skillIcon"), LMSpriteKeyForID(LMIntField(icon, "_currentSetSkillId")), @"skill icon");
-    });
-}
-
 static void LMLoadSpritePaths(void) {
     NSMutableDictionary<NSString *, NSString *> *paths = [NSMutableDictionary dictionary];
     for (NSDictionary *mod in [LetheMods mods]) {
@@ -754,17 +706,52 @@ static void LMLoadSpritePaths(void) {
     [gSpritesShown removeAllObjects];
 }
 
-static void LMStartSpriteWatch(void) {
-    static dispatch_source_t timer;
-    LMLoadSpritePaths();
-    timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
-    dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 2), NSEC_PER_SEC / 2, NSEC_PER_SEC / 10);
-    dispatch_source_set_event_handler(timer, ^{
+static void *LMHookGetSkillSprite(void *skill, void *a1, void *a2, void *a3, void *a4, void *a5) {
+    if (gSpritePaths.count) {
         @autoreleasepool {
-            LMApplySprites();
+            NSString *key = LMSpriteKeyForSkill(skill);
+            void *sprite = key ? LMSpriteForKey(key) : NULL;
+            if (sprite) return sprite;
         }
-    });
-    dispatch_resume(timer);
+    }
+    return gOrigGetSkillSprite ? gOrigGetSkillSprite(skill, a1, a2, a3, a4, a5) : NULL;
+}
+
+static void LMHookSetIcon(void *icon, void *uiData, void *skill, void *a3, void *a4, void *a5) {
+    int32_t skillID = uiData ? *(int32_t *)uiData : 0;
+    if (gOrigSetIcon) gOrigSetIcon(icon, uiData, skill, a3, a4, a5);
+    if (!gSpritePaths.count) return;
+    @autoreleasepool {
+        NSString *key = LMSpriteKeyForSkill(skill) ?: LMSpriteKeyForID(skillID);
+        LMShowSprite(LMField(icon, "img_skillIcon"), key, @"skill icon");
+    }
+}
+
+static void LMHookSetSkill(void *slot, void *sin, void *isEgo, void *a3, void *a4, void *a5) {
+    if (gOrigSetSkill) gOrigSetSkill(slot, sin, isEgo, a3, a4, a5);
+    if (!gSpritePaths.count) return;
+    @autoreleasepool {
+        LMShowSprite(LMField(slot, "img_skillIcon"), LMSpriteKeyForSkill(LMField(slot, "_skill")), @"battle slot");
+    }
+}
+
+static BOOL LMHookSite(const char *namespaze, const char *className, const char *methodName, int argCount,
+                       void *replacement, void **original) {
+    if (zs_hook_site_named(namespaze, className, "Assembly-CSharp", methodName, argCount, replacement, original)) return YES;
+    ZLog(@"[Lethe] %s.%s not hooked: %s", className, methodName,
+         zs_hook_site_failure_reason(namespaze, className, "Assembly-CSharp", methodName, argCount));
+    return NO;
+}
+
+static void LMInstallSpriteHooks(void) {
+    LMLoadSpritePaths();
+    BOOL sprite = LMHookSite("", "SkillModel", "GetSkillSprite", 0,
+                             (void *)LMHookGetSkillSprite, (void **)&gOrigGetSkillSprite);
+    BOOL icon = LMHookSite("BattleUI.BattleUnit", "SkillIconUI", "SetIcon", 2,
+                           (void *)LMHookSetIcon, (void **)&gOrigSetIcon);
+    BOOL slot = LMHookSite("BattleUI.Operation", "OperationSkillSlot", "SetSkill", 2,
+                           (void *)LMHookSetSkill, (void **)&gOrigSetSkill);
+    gSpriteHooked = sprite && icon && slot;
 }
 
 static void LMChanged(void) {
@@ -980,6 +967,7 @@ static void LMChanged(void) {
     NSUInteger sprites = [mod[@"sprites"] unsignedIntegerValue];
     if (sprites) {
         [lines addObject:[NSString stringWithFormat:@"Skill icons (%lu file%@)", (unsigned long)sprites, sprites == 1 ? @"" : @"s"]];
+        if (!gSpriteHooked) [lines addObject:@"Run /patchbinary and relaunch to show skill icons"];
     }
     if ([mod[@"unsupported"] count]) {
         [lines addObject:[NSString stringWithFormat:@"Not loaded: %@", [mod[@"unsupported"] componentsJoinedByString:@", "]]];
@@ -995,7 +983,7 @@ static void LMChanged(void) {
             zs_lethe_scripts_install();
             dispatch_async(dispatch_get_main_queue(), ^{
                 LMStartTextWatch();
-                LMStartSpriteWatch();
+                LMInstallSpriteHooks();
             });
         });
     });
