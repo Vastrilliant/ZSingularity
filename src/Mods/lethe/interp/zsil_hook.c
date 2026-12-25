@@ -15,6 +15,7 @@
 static ZsilHookInstallerFn gSiteInstaller;
 static ZsilHookInstallerFn gPointerInstaller;
 static ZsilHookInstallerFn gInlineInstaller;
+static int gInlineEnabled = 1;
 
 void *zsil_hook_records[ZSIL_HOOK_STUB_COUNT];
 
@@ -25,6 +26,10 @@ void zsil_hook_set_installers(ZsilHookInstallerFn siteInstaller, ZsilHookInstall
 
 void zsil_hook_set_inline_installer(ZsilHookInstallerFn inlineInstaller) {
     gInlineInstaller = inlineInstaller;
+}
+
+void zsil_hook_set_inline_enabled(int enabled) {
+    gInlineEnabled = enabled != 0;
 }
 
 int zsil_hook_is_patched(void *methodInfo) {
@@ -519,7 +524,7 @@ static int hook_inline_install(void *target, void *replacement, void **outOrigin
 
 static int hook_try_inline(void *methodInfo, void *stub, void **outOriginal)
 {
-    if (!methodInfo) return 0;
+    if (!methodInfo || !gInlineEnabled) return 0;
     if (gInlineInstaller) {
         void *target = *(void **)methodInfo;
         void *original = NULL;

@@ -43,6 +43,7 @@ typedef int (*ZsilHookInstallerFn)(const void *method, void *replacement, void *
 extern void *zsil_hook_records[ZSIL_HOOK_STUB_COUNT];
 void zsil_hook_set_installers(ZsilHookInstallerFn siteInstaller, ZsilHookInstallerFn pointerInstaller);
 void zsil_hook_set_inline_installer(ZsilHookInstallerFn inlineInstaller);
+void zsil_hook_set_inline_enabled(int enabled);
 int zsil_a64_relocate_insn(uint32_t in, uint64_t from, uint64_t to, uint32_t *out);
 int zsil_a64_build_trampoline(uint8_t *base, void *target, int count);
 int zsil_hook_is_patched(void *methodInfo);

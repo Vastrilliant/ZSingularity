@@ -1,6 +1,7 @@
 #import "LetheInterpLoader.h"
 #import "Lethe.dll.h"
 #import "ZsilHostBridge.h"
+#import "zsil_hook.h"
 #import "zsil_internal.h"
 #import "ZTweakLog.h"
 
@@ -157,6 +158,10 @@ static NSMutableArray<NSValue *> *gAssemblies;
             ZLog(@"[LetheInterp] DLL mod loading disabled");
             return;
         }
+        NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+        BOOL inlineEnabled = [defaults objectForKey:@"ZSInlineHooksEnabled"] == nil ? YES : [defaults boolForKey:@"ZSInlineHooksEnabled"];
+        zsil_hook_set_inline_enabled(inlineEnabled ? 1 : 0);
+        ZLog(@"[LetheInterp] inline method hooks %@", inlineEnabled ? @"enabled" : @"disabled");
         ZsilVm *vm = [self sharedVm];
         if (!vm) {
             ZLog(@"[LetheInterp] could not create VM");
