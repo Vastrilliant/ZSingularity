@@ -12,6 +12,9 @@ typedef struct ZsilHookFrame {
     uint64_t x8;
     uint64_t pad;
     uint8_t q[8][16];
+    uint64_t retX;
+    uint64_t pad2;
+    uint64_t retQ[2];
 } ZsilHookFrame;
 
 typedef struct ZsilHookRecord {

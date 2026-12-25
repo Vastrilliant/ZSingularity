@@ -145,7 +145,7 @@ __asm__(
     "stp x19, x20, [sp, #-32]!\n"
     "stp x29, x30, [sp, #16]\n"
     "mov x19, x17\n"
-    "sub sp, sp, #208\n"
+    "sub sp, sp, #240\n"
     "stp x0, x1, [sp, #0]\n"
     "stp x2, x3, [sp, #16]\n"
     "stp x4, x5, [sp, #32]\n"
@@ -157,7 +157,7 @@ __asm__(
     "stp q6, q7, [sp, #176]\n"
     "mov x0, x19\n"
     "mov x1, sp\n"
-    "add x2, sp, #240\n"
+    "add x2, sp, #272\n"
     "bl _zsil_hook_before\n"
     "cbz w0, 1f\n"
     "ldp q0, q1, [sp, #80]\n"
@@ -170,20 +170,20 @@ __asm__(
     "ldp x6, x7, [sp, #48]\n"
     "ldr x8, [sp, #64]\n"
     "ldr x16, [x19, #0]\n"
-    "add sp, sp, #240\n"
+    "add sp, sp, #272\n"
     "blr x16\n"
-    "sub sp, sp, #240\n"
-    "str x0, [sp, #0]\n"
-    "str q0, [sp, #80]\n"
+    "sub sp, sp, #272\n"
+    "str x0, [sp, #208]\n"
+    "str q0, [sp, #224]\n"
     "b 2f\n"
     "1:\n"
     "2:\n"
     "mov x0, x19\n"
     "mov x1, sp\n"
     "bl _zsil_hook_after\n"
-    "ldr q0, [sp, #80]\n"
-    "ldr x0, [sp, #0]\n"
-    "add sp, sp, #208\n"
+    "ldr q0, [sp, #224]\n"
+    "ldr x0, [sp, #208]\n"
+    "add sp, sp, #240\n"
     "ldp x29, x30, [sp, #16]\n"
     "ldp x19, x20, [sp], #32\n"
     "ret\n"
@@ -575,7 +575,7 @@ int zsil_hook_before(ZsilHookRecord *rec, ZsilHookFrame *frame, uint64_t *stackA
     int gp = rec->isStatic ? 0 : 1;
     int fp = 0;
     int sp = 0;
-    if (!stackArgs) stackArgs = (uint64_t *)((uint8_t *)frame + 240);
+    if (!stackArgs) stackArgs = (uint64_t *)((uint8_t *)frame + 272);
     for (int i = 0; i < rec->paramCount; i++) {
         hook_read_target_param(rec, frame, stackArgs, &gp, &fp, &sp, i, &targs[i]);
     }
@@ -604,15 +604,18 @@ int zsil_hook_before(ZsilHookRecord *rec, ZsilHookFrame *frame, uint64_t *stackA
 void zsil_hook_after(ZsilHookRecord *rec, ZsilHookFrame *frame) {
     if (!rec || !rec->vm) return;
     ZsilVm *vm = rec->vm;
+#if defined(__APPLE__)
+    if (!pthread_main_np()) return;
+#endif
     if (gHookNesting > 0) gHookNesting--;
     if (rec->returnEt == 0x01) {
         rec->skipped = 1;
     } else if (!rec->skipped) {
         memset(rec->result, 0, sizeof(rec->result));
         if (rec->returnIsFloat) {
-            memcpy(rec->result, frame->q[0], rec->returnEt == 0x0C ? 4 : 8);
+            memcpy(rec->result, frame->retQ, rec->returnEt == 0x0C ? 4 : 8);
         } else {
-            memcpy(rec->result, &frame->x[0], 8);
+            memcpy(rec->result, &frame->retX, 8);
         }
     }
     if (rec->postfixCount > 0) {
@@ -621,7 +624,7 @@ void zsil_hook_after(ZsilHookRecord *rec, ZsilHookFrame *frame) {
         int gp = rec->isStatic ? 0 : 1;
         int fp = 0;
         int sp = 0;
-        uint64_t *stackArgs = (uint64_t *)((uint8_t *)frame + 240);
+        uint64_t *stackArgs = (uint64_t *)((uint8_t *)frame + 272);
         for (int i = 0; i < rec->paramCount; i++) {
             hook_read_target_param(rec, frame, stackArgs, &gp, &fp, &sp, i, &targs[i]);
         }
@@ -638,10 +641,10 @@ void zsil_hook_after(ZsilHookRecord *rec, ZsilHookFrame *frame) {
     }
     if (rec->returnEt == 0x01) return;
     if (rec->returnIsFloat) {
-        if (rec->returnEt == 0x0C) memcpy(frame->q[0], rec->result, 4);
-        else memcpy(frame->q[0], rec->result, 8);
+        if (rec->returnEt == 0x0C) memcpy(frame->retQ, rec->result, 4);
+        else memcpy(frame->retQ, rec->result, 8);
     } else {
-        memcpy(&frame->x[0], rec->result, 8);
+        memcpy(&frame->retX, rec->result, 8);
     }
 }
 
