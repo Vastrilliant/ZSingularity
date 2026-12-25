@@ -34,7 +34,8 @@ typedef struct {
 static NSMutableDictionary<NSString *, NSNumber *> *gData;
 static NSMutableDictionary<NSString *, NSNumber *> *gKeywords;
 static NSMutableSet<NSString *> *gReported;
-static NSMutableArray<NSDictionary *> *gScaled;
+static NSMutableDictionary<NSString *, NSMutableDictionary<NSString *, NSMutableDictionary<NSString *, NSNumber *> *> *> *gBonuses;
+static NSString *gCurrentScript;
 
 static void LSReportOnce(NSString *message) {
     if ([gReported containsObject:message]) return;
@@ -137,6 +138,46 @@ static void *LSTargetOfContext(const LSContext *context) {
     return context->action ? LSCall(context->action, "GetMainTarget", 0, NULL) : NULL;
 }
 
+static NSArray<NSValue *> *LSRandomUnits(NSString *part, const LSContext *context) {
+    void *manager = LSSingleton("BattleObjectManager");
+    if (!manager || !context->unit) return @[];
+    int32_t own = LSInt(LSCall(context->unit, "get_Faction", 0, NULL), -1);
+    BOOL enemies = [part containsString:@"Enemy"];
+    BOOL allies = [part containsString:@"Ally"];
+
+    NSMutableOrderedSet<NSNumber *> *factions = [NSMutableOrderedSet orderedSet];
+    for (NSValue *value in LSList(LSCall(manager, "GetModelList", 0, NULL))) {
+        int32_t faction = LSInt(LSCall(value.pointerValue, "get_Faction", 0, NULL), -1);
+        if ((enemies && faction == own) || (allies && faction != own)) continue;
+        [factions addObject:@(faction)];
+    }
+
+    NSMutableArray<NSValue *> *pool = [NSMutableArray array];
+    for (NSNumber *number in factions) {
+        int32_t faction = number.intValue;
+        bool assistance = false;
+        void *list = NULL;
+        if ([part containsString:@"NoCores"] || [part containsString:@"NoParts"]) {
+            void *args[] = { &faction, &assistance };
+            list = LSCall(manager, [part containsString:@"NoCores"] ? "GetAliveListExceptAbnormalitySelf" : "GetAliveListExceptAbnormalityPart", 2, args);
+        } else {
+            void *args[] = { &assistance, &faction };
+            list = LSCall(manager, "GetAliveList", 2, args);
+        }
+        [pool addObjectsFromArray:LSList(list)];
+    }
+
+    NSString *digits = [[part componentsSeparatedByCharactersInSet:NSCharacterSet.decimalDigitCharacterSet.invertedSet] componentsJoinedByString:@""];
+    NSUInteger wanted = digits.length ? (NSUInteger)digits.integerValue : 1;
+    NSMutableArray<NSValue *> *picked = [NSMutableArray array];
+    while (pool.count && picked.count < wanted) {
+        NSUInteger index = arc4random_uniform((uint32_t)pool.count);
+        [picked addObject:pool[index]];
+        [pool removeObjectAtIndex:index];
+    }
+    return picked;
+}
+
 static NSArray<NSValue *> *LSTargets(NSString *name, const LSContext *context) {
     NSMutableArray<NSValue *> *result = [NSMutableArray array];
     for (NSString *part in [name componentsSeparatedByString:@"+"]) {
@@ -151,6 +192,11 @@ static NSArray<NSValue *> *LSTargets(NSString *name, const LSContext *context) {
             for (NSValue *value in LSList(LSCall(manager, "GetModelList", 0, NULL))) {
                 if ([part hasPrefix:@"inst"] &&
                     LSInt(LSCall(value.pointerValue, "get_InstanceID", 0, NULL), -1) != [part substringFromIndex:4].intValue) continue;
+                if (![result containsObject:value]) [result addObject:value];
+            }
+            continue;
+        } else if ([part hasPrefix:@"Random"]) {
+            for (NSValue *value in LSRandomUnits(part, context)) {
                 if (![result containsObject:value]) [result addObject:value];
             }
             continue;
@@ -273,30 +319,143 @@ static int32_t LSHpValue(void *unit, NSString *mode) {
     return hp;
 }
 
-static int32_t *LSCoinScale(void *coin) {
-    int32_t offset = [IL2CppBridge fieldOffsetOnClass:[IL2CppBridge classOfInstance:coin] name:"_scale"];
-    return offset >= 0 ? (int32_t *)((uint8_t *)coin + offset) : NULL;
+static NSString *LSBonusOwner(const void *owner) {
+    return [NSString stringWithFormat:@"%p", owner];
 }
 
-static void LSScale(int32_t amount, NSInteger index, const LSContext *context) {
-    void *skill = LSCall(context->action, "get_Skill", 0, NULL);
-    NSArray<NSValue *> *coins = LSList(LSCall(skill, "get_CoinList", 0, NULL));
-    for (NSUInteger i = 0; i < coins.count; i++) {
-        if (index >= 0 && (NSUInteger)index != i) continue;
-        int32_t *scale = LSCoinScale(coins[i].pointerValue);
-        if (!scale) continue;
-        *scale += amount;
-        [gScaled addObject:@{@"action": [NSValue valueWithPointer:context->action], @"coin": coins[i], @"amount": @(amount)}];
+static void LSSetBonus(const LSContext *context, NSString *kind, int32_t amount) {
+    void *owner = context->action ?: context->unit;
+    if (!owner || !gCurrentScript) return;
+    NSString *key = LSBonusOwner(owner);
+    NSMutableDictionary *scripts = gBonuses[key];
+    if (!scripts) gBonuses[key] = scripts = [NSMutableDictionary dictionary];
+    NSMutableDictionary *values = scripts[gCurrentScript];
+    if (!values) scripts[gCurrentScript] = values = [NSMutableDictionary dictionary];
+    values[kind] = @(amount);
+}
+
+static int32_t LSBonus(const void *unit, const void *action, NSString *kind, const void *coin) {
+    if (!gBonuses.count) return 0;
+    @autoreleasepool {
+        NSString *coinKind = coin ? [NSString stringWithFormat:@"%@@%p", kind, coin] : nil;
+        int32_t total = 0;
+        const void *owners[] = { unit, action };
+        for (size_t i = 0; i < 2; i++) {
+            if (!owners[i]) continue;
+            for (NSDictionary *values in gBonuses[LSBonusOwner(owners[i])].allValues) {
+                total += [values[kind] intValue];
+                if (coinKind) total += [values[coinKind] intValue];
+            }
+        }
+        return total;
     }
 }
 
-static void LSRestoreScales(void *action) {
-    for (NSInteger i = (NSInteger)gScaled.count - 1; i >= 0; i--) {
-        NSDictionary *record = gScaled[i];
-        if (action && [record[@"action"] pointerValue] != action) continue;
-        int32_t *scale = LSCoinScale([record[@"coin"] pointerValue]);
-        if (scale) *scale -= [record[@"amount"] intValue];
-        [gScaled removeObjectAtIndex:i];
+static void LSScale(int32_t amount, NSInteger index, const LSContext *context) {
+    if (index < 0) {
+        LSSetBonus(context, @"scale", amount);
+        return;
+    }
+    void *skill = LSCall(context->action, "get_Skill", 0, NULL);
+    NSArray<NSValue *> *coins = LSList(LSCall(skill, "get_CoinList", 0, NULL));
+    if ((NSUInteger)index >= coins.count) return;
+    LSSetBonus(context, [NSString stringWithFormat:@"scale@%p", coins[index].pointerValue], amount);
+}
+
+static void *LSNewObject(const char *className, int argCount, void **args) {
+    void *klass = LSClass(className);
+    const void *constructor = klass ? [IL2CppBridge methodOnClass:klass name:".ctor" argCount:argCount] : NULL;
+    void *object = constructor ? [IL2CppBridge newObjectForClass:klass] : NULL;
+    if (!object) return NULL;
+    void *exception = NULL;
+    [IL2CppBridge invokeMethod:constructor onInstance:object args:args outException:&exception];
+    if (exception) {
+        LSReportOnce([NSString stringWithFormat:@"%s constructor threw an exception", className]);
+        return NULL;
+    }
+    return object;
+}
+
+static int32_t LSSkillIDForToken(void *unit, NSString *token, const LSContext *context, LSState *state) {
+    BOOL tier = [token hasPrefix:@"S"];
+    BOOL defense = [token hasPrefix:@"D"];
+    if (!tier && !defense) return LSNumber(token, context, state);
+    int32_t number = token.length > 1 ? [token substringWithRange:NSMakeRange(1, 1)].intValue : 0;
+    void *list = NULL;
+    if (tier) {
+        if (number <= 0) return -1;
+        void *args[] = { &number };
+        list = LSCall(unit, "GetSkillIdByTier", 1, args);
+    } else {
+        list = LSCall(unit, "GetDefenseSkillIDList", 0, NULL);
+    }
+    int32_t count = LSInt(LSCall(list, "get_Count", 0, NULL), 0);
+    int32_t index = tier ? 0 : MIN(MAX(number - 1, 0), count - 1);
+    if (count <= 0) return -1;
+    void *args[] = { &index };
+    return LSInt(LSCall(list, "get_Item", 1, args), -1);
+}
+
+static void LSSkillSend(NSArray<NSString *> *args, const LSContext *context, LSState *state) {
+    void *caster = LSTarget(args[0], context);
+    if (!caster || LSBool(LSCall(caster, "IsDead", 0, NULL)) || !LSBool(LSCall(caster, "IsActionable", 0, NULL))) return;
+    int32_t skillID = LSSkillIDForToken(caster, args[2], context, state);
+    if (skillID < 0 || state->stop) return;
+
+    NSMutableArray<NSValue *> *targets = [NSMutableArray array];
+    for (NSValue *value in LSTargets(args[1], context)) {
+        if (LSBool(LSCall(value.pointerValue, "IsDead", 0, NULL))) continue;
+        NSArray<NSValue *> *slots = LSList(LSCall(value.pointerValue, "GetSinActionList", 0, NULL));
+        if (slots.count) [targets addObject:slots.firstObject];
+    }
+    if (!targets.count) return;
+
+    void *slot = LSCall(caster, "AddNewSinActionModel", 0, NULL);
+    if (!slot) return;
+    bool overwritten = false;
+    void *sinArgs[] = { &skillID, caster, slot, &overwritten };
+    void *sin = LSNewObject("UnitSinModel", 4, sinArgs);
+    if (!sin) return;
+    int32_t commander = -1;
+    void *actionArgs[] = { sin, caster, slot, &commander, NULL };
+    void *action = LSNewObject("BattleActionModel", 5, actionArgs);
+    if (!action) return;
+
+    BOOL late = args.count > 4 && [args[4] isEqualToString:@"late"];
+    if (args.count > 3 && [args[3] isEqualToString:@"def"]) {
+        bool first = !late;
+        void *defenseArgs[] = { action, &first };
+        LSCall(caster, "CutInDefenseActionForcely", 2, defenseArgs);
+        return;
+    }
+
+    int32_t targetType = 4;
+    int32_t insertType = late ? 1 : 0;
+    void *cutInArgs[] = { action, &targetType, &insertType };
+    LSCall(caster, "CutInAction", 3, cutInArgs);
+    LSCall(action, "ResetAllTargetData", 0, NULL);
+
+    bool canDuel = false;
+    bool enemyOnly = false;
+    int32_t randomType = 2;
+    void *targetArgs[] = { &canDuel, &enemyOnly, &randomType };
+    LSCall(action, "SetTargetAfterBattleStart_CutIn", 3, targetArgs);
+
+    bool forcibly = true;
+    void *mainArgs[] = { targets.firstObject.pointerValue, NULL, &forcibly };
+    LSCall(action, "ChangeMainTargetSinAction", 3, mainArgs);
+
+    void *targetSet = LSCall(LSField(action, "_targetDataDetail"), "GetCurrentTargetSet", 0, NULL);
+    void *subTargets = LSField(targetSet, "_subTargetList");
+    if (!subTargets) return;
+    LSCall(subTargets, "Clear", 0, NULL);
+    NSInteger limit = MIN((NSInteger)targets.count - 1, (NSInteger)LSInt(LSCall(action, "GetAttackWeight", 0, NULL), 1) - 1);
+    for (NSInteger i = 0; i < limit; i++) {
+        void *dataArgs[] = { targets[i + 1].pointerValue };
+        void *data = LSNewObject("TargetSinActionData", 1, dataArgs);
+        if (!data) continue;
+        void *addArgs[] = { data };
+        LSCall(subTargets, "Add", 1, addArgs);
     }
 }
 
@@ -464,8 +623,17 @@ static void LSConsequence(NSString *text, const LSContext *context, LSState *sta
         }
         int32_t amount = LSNumber(args[0], context, state);
         NSInteger index = args.count > 1 ? LSNumber(args[1], context, state) : -1;
-        if (state->stop || !context->action || !amount) return;
+        if (state->stop || (index >= 0 && !context->action)) return;
         LSScale(amount, index, context);
+        return;
+    }
+    if ([@[@"base", @"final", @"clash", @"dmgadd", @"dmgmult"] containsObject:name] && args.count >= 1) {
+        int32_t amount = LSNumber(args[0], context, state);
+        if (!state->stop) LSSetBonus(context, name, amount);
+        return;
+    }
+    if ([name isEqualToString:@"skillsend"] && args.count >= 3) {
+        LSSkillSend(args, context, state);
         return;
     }
     if ([name isEqualToString:@"setdata"] && args.count >= 3) {
@@ -521,6 +689,8 @@ static void LSRunScript(NSString *script, NSString *timing, const LSContext *con
 
     LSReportOnce([NSString stringWithFormat:@"running %@ script", timing]);
     LSState state = {0};
+    NSString *previousScript = gCurrentScript;
+    gCurrentScript = script;
     for (NSString *batch in batches) {
         if (!batch.length || [batch hasPrefix:@"TIMING:"]) continue;
         NSInteger pending = -1;
@@ -534,19 +704,24 @@ static void LSRunScript(NSString *script, NSString *timing, const LSContext *con
             } else if ([step hasPrefix:@"IF"] || [step hasPrefix:@"CONTINUEIF"] || [step hasPrefix:@"STOPIF"]) {
                 NSString *name = nil;
                 NSArray<NSString *> *args = nil;
-                if (!LSParseCall(step, &name, &args)) return;
+                if (!LSParseCall(step, &name, &args)) {
+                    state.stop = YES;
+                    break;
+                }
                 BOOL met = LSCondition(args, context, &state);
                 if ([name hasSuffix:@"NOT"]) met = !met;
                 if (!met) {
-                    if (![name hasPrefix:@"IF"]) return;
+                    if (![name hasPrefix:@"IF"]) state.stop = YES;
                     break;
                 }
             } else {
                 LSConsequence(step, context, &state);
             }
-            if (state.stop) return;
+            if (state.stop) break;
         }
+        if (state.stop) break;
     }
+    gCurrentScript = previousScript;
 }
 
 static NSArray<NSString *> *LSPassiveScripts(void *unit) {
@@ -587,7 +762,7 @@ static void LSDispatch(NSString *timing, LSContext context) {
 #define LS_ORIGINAL(type) ((type)*(void * const *)method)
 
 static void LSStageStart(void *self, int32_t timing, const void *method) {
-    [gScaled removeAllObjects];
+    [gBonuses removeAllObjects];
     NSString *prefix = [NSString stringWithFormat:@"%p:", self];
     for (NSString *key in gData.allKeys) {
         if ([key hasPrefix:prefix]) [gData removeObjectForKey:key];
@@ -609,7 +784,7 @@ static void LSEndBattle(void *self, int32_t timing, const void *method) {
     LS_ORIGINAL(void (*)(void *, int32_t, const void *))(self, timing, method);
     LSDispatch(@"EndBattle", (LSContext){.unit = self, .timing = timing});
     @autoreleasepool {
-        LSRestoreScales(NULL);
+        [gBonuses removeObjectForKey:LSBonusOwner(self)];
     }
 }
 
@@ -617,7 +792,7 @@ static void LSEndSkill(void *self, void *action, int32_t timing, const void *met
     LS_ORIGINAL(void (*)(void *, void *, int32_t, const void *))(self, action, timing, method);
     LSDispatch(@"EndSkill", (LSContext){.unit = self, .action = action, .timing = timing});
     @autoreleasepool {
-        LSRestoreScales(action);
+        [gBonuses removeObjectForKey:LSBonusOwner(action)];
     }
 }
 
@@ -670,13 +845,68 @@ static void LSEnemyKill(void *self, void *action, void *coin, void *target, int3
     LSDispatch(@"EnemyKill", (LSContext){.unit = self, .action = action, .victim = target, .killer = killer, .target = target, .timing = timing});
 }
 
+static int32_t LSSkillPower(void *self, void *action, int32_t rollType, int32_t timing, const void *method) {
+    return LS_ORIGINAL(int32_t (*)(void *, void *, int32_t, int32_t, const void *))(self, action, rollType, timing, method)
+        + LSBonus(self, action, @"base", NULL);
+}
+
+static int32_t LSExpectedSkillPower(void *self, void *action, int32_t rollType, void *targetSin, void *previous, const void *method) {
+    return LS_ORIGINAL(int32_t (*)(void *, void *, int32_t, void *, void *, const void *))(self, action, rollType, targetSin, previous, method)
+        + LSBonus(self, action, @"base", NULL);
+}
+
+static int32_t LSPowerResult(void *self, void *action, int32_t timing, const void *method) {
+    return LS_ORIGINAL(int32_t (*)(void *, void *, int32_t, const void *))(self, action, timing, method)
+        + LSBonus(self, action, @"final", NULL);
+}
+
+static int32_t LSExpectedPowerResult(void *self, void *action, void *previous, void *targetSin, const void *method) {
+    return LS_ORIGINAL(int32_t (*)(void *, void *, void *, void *, const void *))(self, action, previous, targetSin, method)
+        + LSBonus(self, action, @"final", NULL);
+}
+
+static int32_t LSParrying(void *self, void *action, int32_t actorResult, void *opponent, int32_t opponentResult, int32_t count, const void *method) {
+    return LS_ORIGINAL(int32_t (*)(void *, void *, int32_t, void *, int32_t, int32_t, const void *))(self, action, actorResult, opponent, opponentResult, count, method)
+        + LSBonus(self, action, @"clash", NULL);
+}
+
+static int32_t LSExpectedParrying(void *self, void *action, int32_t actorResult, void *opponent, int32_t opponentResult, const void *method) {
+    return LS_ORIGINAL(int32_t (*)(void *, void *, int32_t, void *, int32_t, const void *))(self, action, actorResult, opponent, opponentResult, method)
+        + LSBonus(self, action, @"clash", NULL);
+}
+
+static int32_t LSDamageAdder(void *self, void *action, void *target, const void *method) {
+    return LS_ORIGINAL(int32_t (*)(void *, void *, void *, const void *))(self, action, target, method)
+        + LSBonus(self, action, @"dmgadd", NULL);
+}
+
+static float LSDamageMultiplier(void *self, void *action, void *coin, void *target, bool wonDuel, bool critical, bool oneSided, void *log, const void *method) {
+    return LS_ORIGINAL(float (*)(void *, void *, void *, void *, bool, bool, bool, void *, const void *))(self, action, coin, target, wonDuel, critical, oneSided, log, method)
+        + LSBonus(self, action, @"dmgmult", NULL) * 0.01f;
+}
+
+static float LSExpectedDamageMultiplier(void *self, void *action, void *coin, void *target, void *targetSin, const void *method) {
+    return LS_ORIGINAL(float (*)(void *, void *, void *, void *, void *, const void *))(self, action, coin, target, targetSin, method)
+        + LSBonus(self, action, @"dmgmult", NULL) * 0.01f;
+}
+
+static int32_t LSCoinScaleAdder(void *self, void *action, void *opponent, void *coin, const void *method) {
+    return LS_ORIGINAL(int32_t (*)(void *, void *, void *, void *, const void *))(self, action, opponent, coin, method)
+        + LSBonus(self, action, @"scale", coin);
+}
+
+static int32_t LSExpectedCoinScaleAdder(void *self, void *action, void *coin, int32_t rollType, void *targetSin, const void *method) {
+    return LS_ORIGINAL(int32_t (*)(void *, void *, void *, int32_t, void *, const void *))(self, action, coin, rollType, targetSin, method)
+        + LSBonus(self, action, @"scale", coin);
+}
+
 void zs_lethe_scripts_install(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         gData = [NSMutableDictionary dictionary];
         gKeywords = [NSMutableDictionary dictionary];
         gReported = [NSMutableSet set];
-        gScaled = [NSMutableArray array];
+        gBonuses = [NSMutableDictionary dictionary];
 
         void *base = LSClass("BattleUnitModel");
         void *(*domainGet)(void) = dlsym(RTLD_DEFAULT, "il2cpp_domain_get");
@@ -710,6 +940,18 @@ void zs_lethe_scripts_install(void) {
             {"OnTakeAttackDamage", 6, (void *)LSWhenHit},
             {"OnDie", 5, (void *)LSOnDie},
             {"OnKillTarget", 6, (void *)LSEnemyKill},
+            {"GetSkillPowerAdder", 3, (void *)LSSkillPower},
+            {"GetExpectedSkillPowerAdder", 4, (void *)LSExpectedSkillPower},
+            {"GetSkillPowerResultAdder", 2, (void *)LSPowerResult},
+            {"GetExpectedSkillPowerResultAdder", 3, (void *)LSExpectedPowerResult},
+            {"GetParryingResultAdder", 5, (void *)LSParrying},
+            {"GetExpectedParryingResultAdder", 4, (void *)LSExpectedParrying},
+            {"GetAttackDmgAdder", 2, (void *)LSDamageAdder},
+            {"GetExpectedAttackDmgAdder", 2, (void *)LSDamageAdder},
+            {"GetAttackDmgMultiplier", 7, (void *)LSDamageMultiplier},
+            {"GetExpectedAttackDmgMultiplier", 4, (void *)LSExpectedDamageMultiplier},
+            {"GetCoinScaleAdder", 3, (void *)LSCoinScaleAdder},
+            {"GetExpectedCoinScaleAdder", 4, (void *)LSExpectedCoinScaleAdder},
         };
         const size_t eventCount = sizeof(events) / sizeof(events[0]);
         NSUInteger patched[sizeof(events) / sizeof(events[0])] = {0};
