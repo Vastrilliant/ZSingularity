@@ -232,7 +232,7 @@ jobs:
             -Wl,-sectcreate,__DATA,__zstips,src/Resources/tips.json \
             -Wl,-sectcreate,__DATA,__zsastcmetal,Astc.metallib \
             -I. \
-            -Isrc/Core -Isrc/Core/RamBypass -Isrc/UI/Core -Isrc/UI/Sections -Isrc/UI/Components -Isrc/UI/Misc -Isrc/UI/Docs -Isrc/Mods -Isrc/Mods/lethe -Isrc/Mods/BundleTools -Isrc/Mods/Transcoder -Isrc/Network -Isrc/Diagnostics -Isrc/Resources -Isrc/Notifications \
+            -Isrc/Core -Isrc/Core/RamBypass -Isrc/UI/Core -Isrc/UI/Sections -Isrc/UI/Components -Isrc/UI/Misc -Isrc/UI/Docs -Isrc/Mods -Isrc/Mods/lethe -Isrc/Mods/lethe/interp -Isrc/Mods/BundleTools -Isrc/Mods/Transcoder -Isrc/Network -Isrc/Diagnostics -Isrc/Resources -Isrc/Notifications \
             src/Mods/BundleTools/UnityBundleTools.m \
             src/Mods/BundleTools/AssetExplorer.m \
             src/Core/IL2CppIntrospection.m \
@@ -256,6 +256,19 @@ jobs:
             astcenc-obj/*.o \
             src/Mods/lethe/Lethe.dll.m \
             src/Mods/lethe/ModularSkillScripts.dll.m \
+            src/Mods/lethe/motions.dll.m \
+            src/Mods/lethe/LetheInterpLoader.m \
+            src/Mods/lethe/interp/ZsilHostBridge.m \
+            src/Mods/lethe/interp/zsil_meta.c \
+            src/Mods/lethe/interp/zsil_types.c \
+            src/Mods/lethe/interp/zsil_class.c \
+            src/Mods/lethe/interp/zsil_resolve.c \
+            src/Mods/lethe/interp/zsil_mem.c \
+            src/Mods/lethe/interp/zsil_vm.c \
+            src/Mods/lethe/interp/zsil_exec.c \
+            src/Mods/lethe/interp/zsil_builtins.c \
+            src/Mods/lethe/interp/zsil_hook.c \
+            src/Mods/lethe/interp/zsil_shims.c \
             src/Network/LetheAuth.m \
             src/Network/LetheRedirect.m \
             src/Network/PatchManifestNetwork.m \

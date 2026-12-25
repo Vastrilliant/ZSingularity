@@ -223,6 +223,7 @@ workflows:
             src/Mods/Transcoder/TexComp.m \
             src/Mods/lethe/Lethe.dll.m \
             src/Mods/lethe/ModularSkillScripts.dll.m \
+            src/Mods/lethe/motions.dll.m \
             src/Mods/lethe/LetheInterpLoader.m \
             src/Mods/lethe/interp/ZsilHostBridge.m \
             src/Mods/lethe/interp/zsil_meta.c \

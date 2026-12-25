@@ -152,6 +152,30 @@ static NSMutableArray<NSValue *> *gAssemblies;
     return NO;
 }
 
++ (NSArray<NSString *> *)staticDllPaths {
+    NSMutableArray<NSString *> *paths = [NSMutableArray array];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSMutableArray<NSString *> *roots = [NSMutableArray array];
+    NSString *resourcePath = NSBundle.mainBundle.resourcePath;
+    if (resourcePath) [roots addObject:resourcePath];
+    NSString *bundlePath = NSBundle.mainBundle.bundlePath;
+    if (bundlePath) [roots addObject:bundlePath];
+    for (NSString *root in roots) {
+        NSString *dir = [root stringByAppendingPathComponent:@"LetheStatic"];
+        NSArray<NSString *> *names = [[fm contentsOfDirectoryAtPath:dir error:nil]
+                                       sortedArrayUsingSelector:@selector(localizedStandardCompare:)];
+        for (NSString *name in names) {
+            if ([name.pathExtension caseInsensitiveCompare:@"dll"] != NSOrderedSame) continue;
+            NSString *full = [dir stringByAppendingPathComponent:name];
+            if ([seen containsObject:full]) continue;
+            [seen addObject:full];
+            [paths addObject:full];
+        }
+    }
+    return paths;
+}
+
 + (void)startDllLoading {
     dispatch_async(dispatch_get_main_queue(), ^{
         if (![self dllModsEnabled]) {
@@ -162,6 +186,17 @@ static NSMutableArray<NSValue *> *gAssemblies;
         if (!vm) {
             ZLog(@"[LetheInterp] could not create VM");
             return;
+        }
+        for (NSString *path in [self staticDllPaths]) {
+            ZsilAssembly *assembly = NULL;
+            ZsilStatus status = zsil_vm_load_assembly(vm, path.UTF8String, &assembly);
+            if (status != ZSIL_OK || !assembly) {
+                ZLog(@"[LetheInterp] static %@: load failed %d %s", path.lastPathComponent, (int)status, vm->error);
+                continue;
+            }
+            const char *name = zsil_assembly_name(assembly);
+            [gAssemblies addObject:[NSValue valueWithPointer:assembly]];
+            ZLog(@"[LetheInterp] loaded static %s (%@)", name ? name : "?", path.lastPathComponent);
         }
         for (NSDictionary *mod in [LetheMods mods]) {
             if (![mod[@"enabled"] boolValue]) continue;

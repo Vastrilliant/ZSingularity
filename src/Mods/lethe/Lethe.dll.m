@@ -1,6 +1,7 @@
 #import "Lethe.dll.h"
 #import "LetheInterpLoader.h"
 #import "ModularSkillScripts.dll.h"
+#import "motions.dll.h"
 #import "Mods.h"
 #import "Hook.h"
 #import "IL2CppIntrospection.h"
@@ -1076,6 +1077,7 @@ static void LMChanged(void) {
         zs_on_unity_ready(^{
             LMHookStaticData();
             zs_lethe_scripts_install();
+            zs_motions_install();
             [LetheInterpLoader startDllLoading];
             dispatch_async(dispatch_get_main_queue(), ^{
                 LMStartTextWatch();
