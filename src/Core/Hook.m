@@ -83,6 +83,29 @@ BOOL zs_hook_il2cpp_named(const char *namespaze, const char *className, const ch
     return zs_hook_il2cpp_method(method, replacement, original);
 }
 
+BOOL zs_hook_il2cpp_virtual(void *klass, const void *method, void *replacement, void **original) {
+    if (!klass || !method || !replacement) return NO;
+    void (*classInit)(void *) = (void (*)(void *))dlsym(RTLD_DEFAULT, "il2cpp_runtime_class_init");
+    if (classInit) classInit(klass);
+    void *implementation = *(void * const *)method;
+    if (!implementation) return NO;
+
+    BOOL patched = NO;
+    for (size_t offset = 0; offset < 0x1000; offset += sizeof(void *)) {
+        uintptr_t pair[2] = {0, 0};
+        vm_size_t read = 0;
+        kern_return_t kr = vm_read_overwrite(mach_task_self(), (vm_address_t)klass + offset, sizeof(pair), (vm_address_t)pair, &read);
+        if (kr != KERN_SUCCESS || read != sizeof(pair)) break;
+        if (pair[0] != (uintptr_t)implementation || pair[1] != (uintptr_t)method) continue;
+        void **slot = (void **)((uint8_t *)klass + offset);
+        if (!zs_hook_address_writable(slot)) continue;
+        if (original) *original = implementation;
+        __atomic_store_n(slot, replacement, __ATOMIC_RELEASE);
+        patched = YES;
+    }
+    return patched;
+}
+
 static BOOL zs_hook_decode_site(const void *function, uintptr_t *outCave, void ***outSlot) {
     const uint32_t *entry = (const uint32_t *)function;
     uint32_t e0 = entry[0], e1 = entry[1], e2 = entry[2];

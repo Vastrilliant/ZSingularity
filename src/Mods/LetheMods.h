@@ -11,6 +11,7 @@ extern NSNotificationName const ZSLetheModsDidChangeNotification;
 + (void)setEnabled:(BOOL)enabled forModID:(NSString *)modID;
 + (void)deleteModID:(NSString *)modID;
 + (NSString *)statusForMod:(NSDictionary *)mod;
++ (void)startContentLoading;
 + (void)syncWithUserAuth:(NSDictionary *)userAuth completion:(dispatch_block_t)completion;
 
 @end

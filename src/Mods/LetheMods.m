@@ -1,5 +1,7 @@
 #import "LetheMods.h"
 #import "Mods.h"
+#import "Hook.h"
+#import "IL2CppIntrospection.h"
 #import "ZTweakLog.h"
 
 NSNotificationName const ZSLetheModsDidChangeNotification = @"ZSLetheModsDidChange";
@@ -7,6 +9,8 @@ NSNotificationName const ZSLetheModsDidChangeNotification = @"ZSLetheModsDidChan
 static NSString * const kLMUploadBase = @"https://api.lethelc.site/custom/upload/";
 static NSString * const kLMDataFolder = @"custom_limbus_data";
 static NSString * const kLMUnlistedKind = @"mirror-dungeon-common-data";
+static NSString * const kLMLocaleFolder = @"custom_limbus_locale";
+static NSString * const kLMStoredLocale = @"_locale";
 static const NSTimeInterval kLMUploadTimeout = 10;
 
 static NSUInteger gGeneration = 1;
@@ -17,9 +21,33 @@ static BOOL gSyncing;
 static NSMutableArray<dispatch_block_t> *gWaiting;
 static NSDictionary<NSString *, NSString *> *gResults;
 
-static NSArray<NSString *> *LMKinds(void) {
-    return @[@"mirrordungeon-theme-floor", @"personality", @"ego-gift-mirrordungeon",
-             @"mirrordungeon-egogift-droppool", @"battle-mirrordungeon", kLMUnlistedKind];
+typedef int32_t (*LMCountFunction)(void *, const void *);
+typedef void *(*LMDataFunction)(void *, int32_t, const void *);
+
+typedef struct {
+    const char *className;
+    const void *getDataClass;
+    LMCountFunction count;
+    LMDataFunction data;
+} LMSource;
+
+static LMSource gSources[2] = {
+    {"StringStaticDataJson", NULL, NULL, NULL},
+    {"LegacyStaticDataJson", NULL, NULL, NULL},
+};
+
+static NSMutableDictionary<NSString *, NSDictionary *> *gContent;
+static NSMutableSet<NSString *> *gServed;
+static NSMutableDictionary<NSString *, NSNumber *> *gTextApplied;
+static BOOL gContentHooked;
+
+static BOOL LMValidKind(NSString *kind) {
+    static NSRegularExpression *pattern;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        pattern = [NSRegularExpression regularExpressionWithPattern:@"^[A-Za-z][A-Za-z0-9_-]*$" options:0 error:nil];
+    });
+    return [pattern numberOfMatchesInString:kind options:0 range:NSMakeRange(0, kind.length)] == 1;
 }
 
 static dispatch_queue_t LMQueue(void) {
@@ -72,6 +100,14 @@ static NSArray *LMFilesForKind(NSString *kind, NSArray<NSDictionary *> *mods) {
     return files;
 }
 
+static NSSet<NSString *> *LMEnabledKinds(NSArray<NSDictionary *> *mods) {
+    NSMutableSet<NSString *> *kinds = [NSMutableSet set];
+    for (NSDictionary *mod in mods) {
+        if ([mod[@"enabled"] boolValue]) [kinds addObjectsFromArray:[mod[@"kinds"] allKeys] ?: @[]];
+    }
+    return kinds;
+}
+
 static void LMStartSync(void) {
     gSyncing = YES;
     NSUInteger generation = gGeneration;
@@ -83,7 +119,8 @@ static void LMStartSync(void) {
     dispatch_group_t group = dispatch_group_create();
     LMNotify();
 
-    for (NSString *kind in LMKinds()) {
+    NSSet<NSString *> *kinds = [LMEnabledKinds(mods) setByAddingObjectsFromSet:uploaded];
+    for (NSString *kind in [kinds.allObjects sortedArrayUsingSelector:@selector(compare:)]) {
         NSArray *files = LMFilesForKind(kind, mods);
         if (!files.count && ![uploaded containsObject:kind]) continue;
 
@@ -131,7 +168,237 @@ static void LMStartSync(void) {
     });
 }
 
+static NSString *LMEntryID(id entry) {
+    if (![entry isKindOfClass:NSDictionary.class]) return nil;
+    return [(entry[@"id"] ?: entry[@"personalityID"]) description];
+}
+
+static NSDictionary *LMContent(NSString *dataClass) {
+    if (!dataClass.length || !LMValidKind(dataClass) || [dataClass isEqualToString:kLMUnlistedKind]) return nil;
+    @synchronized (gContent) {
+        NSDictionary *content = gContent[dataClass];
+        if (content) return content;
+
+        NSMutableArray<NSString *> *files = [NSMutableArray array];
+        NSMutableSet<NSString *> *ids = [NSMutableSet set];
+        for (NSDictionary *file in [LMFilesForKind(dataClass, [LetheMods mods]) reverseObjectEnumerator]) {
+            if (![file isKindOfClass:NSDictionary.class] || ![file[@"list"] isKindOfClass:NSArray.class]) continue;
+            NSMutableArray *list = [NSMutableArray array];
+            for (id entry in [file[@"list"] reverseObjectEnumerator]) {
+                NSString *entryID = LMEntryID(entry);
+                if (entryID && [ids containsObject:entryID]) continue;
+                if (entryID) [ids addObject:entryID];
+                [list insertObject:entry atIndex:0];
+            }
+            NSMutableDictionary *merged = [file mutableCopy];
+            merged[@"list"] = list;
+            NSData *data = [NSJSONSerialization dataWithJSONObject:merged options:0 error:nil];
+            if (data) [files insertObject:[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] atIndex:0];
+        }
+        content = @{@"files": files, @"ids": ids};
+        gContent[dataClass] = content;
+        return content;
+    }
+}
+
+static void *LMWithoutOverridden(void *vanilla, NSSet<NSString *> *ids) {
+    NSString *text = [IL2CppBridge nsStringFromIl2CppString:vanilla];
+    BOOL mentioned = NO;
+    for (NSString *entryID in ids) {
+        if ([text containsString:entryID]) {
+            mentioned = YES;
+            break;
+        }
+    }
+    if (!mentioned) return vanilla;
+
+    NSJSONReadingOptions options = 0;
+    if (@available(iOS 15.0, *)) options = NSJSONReadingJSON5Allowed;
+    id json = [NSJSONSerialization JSONObjectWithData:[text dataUsingEncoding:NSUTF8StringEncoding] options:options error:nil];
+    if (![json isKindOfClass:NSDictionary.class] || ![json[@"list"] isKindOfClass:NSArray.class]) return vanilla;
+
+    NSArray *original = json[@"list"];
+    NSArray *kept = [original filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(id entry, NSDictionary *bindings) {
+        NSString *entryID = LMEntryID(entry);
+        return !entryID || ![ids containsObject:entryID];
+    }]];
+    if (kept.count == original.count) return vanilla;
+
+    NSMutableDictionary *result = [json mutableCopy];
+    result[@"list"] = kept;
+    NSData *data = [NSJSONSerialization dataWithJSONObject:result options:0 error:nil];
+    if (!data) return vanilla;
+    return [IL2CppBridge il2CppStringFromNSString:[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]];
+}
+
+static NSDictionary *LMContentForSource(LMSource *source, void *instance, NSString **outClass) {
+    void *exception = NULL;
+    void *name = [IL2CppBridge invokeMethod:source->getDataClass onInstance:instance args:NULL outException:&exception];
+    if (!name || exception) return nil;
+    NSString *dataClass = [IL2CppBridge nsStringFromIl2CppString:name];
+    if (outClass) *outClass = dataClass;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        ZLog(@"[Lethe] static data hook is live, first class: %@", dataClass);
+    });
+    return LMContent(dataClass);
+}
+
+static int32_t LMCount(LMSource *source, void *instance, const void *method) {
+    int32_t count = source->count(instance, method);
+    @autoreleasepool {
+        return count + (int32_t)[LMContentForSource(source, instance, NULL)[@"files"] count];
+    }
+}
+
+static void *LMData(LMSource *source, void *instance, int32_t index, const void *method) {
+    @autoreleasepool {
+        NSString *dataClass = nil;
+        NSDictionary *content = LMContentForSource(source, instance, &dataClass);
+        NSArray<NSString *> *files = content[@"files"];
+        if (!files.count) return source->data(instance, index, method);
+
+        int32_t count = source->count(instance, method);
+        if (index < count) return LMWithoutOverridden(source->data(instance, index, method), content[@"ids"]);
+        if (index - count >= (int32_t)files.count) return source->data(instance, index, method);
+
+        @synchronized (gServed) {
+            if (![gServed containsObject:dataClass]) {
+                [gServed addObject:dataClass];
+                ZLog(@"[Lethe] game is loading %@ with %lu modded file(s)", dataClass, (unsigned long)files.count);
+            }
+        }
+        return [IL2CppBridge il2CppStringFromNSString:files[index - count]];
+    }
+}
+
+static int32_t LMStringCount(void *instance, const void *method) { return LMCount(&gSources[0], instance, method); }
+static void *LMStringData(void *instance, int32_t index, const void *method) { return LMData(&gSources[0], instance, index, method); }
+static int32_t LMLegacyCount(void *instance, const void *method) { return LMCount(&gSources[1], instance, method); }
+static void *LMLegacyData(void *instance, int32_t index, const void *method) { return LMData(&gSources[1], instance, index, method); }
+
+static void LMHookStaticData(void) {
+    void *counts[] = { (void *)LMStringCount, (void *)LMLegacyCount };
+    void *datas[] = { (void *)LMStringData, (void *)LMLegacyData };
+    for (size_t i = 0; i < 2; i++) {
+        LMSource *source = &gSources[i];
+        void *klass = [IL2CppBridge classNamed:source->className inNamespace:"LimbusCompany.StaticDataLibs" assemblyContains:"Assembly-CSharp"];
+        const void *getDataClass = klass ? [IL2CppBridge methodOnClass:klass name:"GetDataClass" argCount:0] : NULL;
+        const void *getCount = klass ? [IL2CppBridge methodOnClass:klass name:"GetCount" argCount:0] : NULL;
+        const void *getData = klass ? [IL2CppBridge methodOnClass:klass name:"GetDataByIndex" argCount:1] : NULL;
+        if (!getDataClass || !getCount || !getData) {
+            ZLog(@"[Lethe] %s: members not found (class=%p)", source->className, klass);
+            continue;
+        }
+        source->getDataClass = getDataClass;
+        source->count = (LMCountFunction)*(void * const *)getCount;
+        source->data = (LMDataFunction)*(void * const *)getData;
+        BOOL data = zs_hook_il2cpp_virtual(klass, getData, datas[i], NULL);
+        BOOL count = data && zs_hook_il2cpp_virtual(klass, getCount, counts[i], NULL);
+        ZLog(@"[Lethe] %s hooked (count=%d data=%d)", source->className, count, data);
+        gContentHooked = gContentHooked || count;
+    }
+}
+
+static void *LMInvoke(void *instance, void *klass, const char *name, int argCount, void **args) {
+    const void *method = klass ? [IL2CppBridge methodOnClass:klass name:name argCount:argCount] : NULL;
+    if (!method) return NULL;
+    void *exception = NULL;
+    void *result = [IL2CppBridge invokeMethod:method onInstance:instance args:args outException:&exception];
+    return exception ? NULL : result;
+}
+
+static void *LMGet(void *instance, const char *getter) {
+    return instance ? LMInvoke(instance, [IL2CppBridge classOfInstance:instance], getter, 0, NULL) : NULL;
+}
+
+static NSString *LMLanguage(void) {
+    void *managerClass = [IL2CppBridge classNamed:"GlobalGameManager" inNamespace:"" assemblyContains:"Assembly-CSharp"];
+    void *manager = LMInvoke(NULL, managerClass, "get_Instance", 0, NULL);
+    void *language = LMGet(manager, "get_Lang");
+    void *enumClass = [IL2CppBridge classNamed:"Enum" inNamespace:"System" assemblyContains:"mscorlib"];
+    void *name = language ? LMInvoke(language, enumClass, "ToString", 0, NULL) : NULL;
+    return name ? [IL2CppBridge nsStringFromIl2CppString:name].uppercaseString : @"EN";
+}
+
+static void *LMObjectFromJSON(NSString *json, void *type) {
+    void *utility = [IL2CppBridge classNamed:"JsonUtility" inNamespace:"UnityEngine" assemblyContains:"JSONSerializeModule"];
+    void *text = [IL2CppBridge il2CppStringFromNSString:json];
+    void *publicArgs[] = { text, type };
+    void *object = LMInvoke(NULL, utility, "FromJson", 2, publicArgs);
+    if (object) return object;
+    void *internalArgs[] = { text, NULL, type };
+    return LMInvoke(NULL, utility, "FromJsonInternal", 3, internalArgs);
+}
+
+static NSString *LMMatchingFolder(NSString *parent, NSString *name) {
+    for (NSString *candidate in [NSFileManager.defaultManager contentsOfDirectoryAtPath:parent error:nil]) {
+        if ([candidate caseInsensitiveCompare:name] == NSOrderedSame) return [parent stringByAppendingPathComponent:candidate];
+    }
+    return nil;
+}
+
+static NSUInteger LMApplyTextFile(void *textData, NSString *listName, NSDictionary *entries) {
+    NSString *property = [listName isEqualToString:@"bufffAbilityList"] ? @"buffAbilityList" : listName;
+    void *list = LMGet(textData, [@"get__" stringByAppendingString:property].UTF8String);
+    void *dictionary = LMGet(list, "get__dic");
+    if (!dictionary) return 0;
+
+    void *dictionaryClass = [IL2CppBridge classOfInstance:dictionary];
+    const void *setItem = [IL2CppBridge methodOnClass:dictionaryClass name:"set_Item" argCount:2];
+    if (!setItem) return 0;
+    void *valueClass = [IL2CppBridge classFromType:[IL2CppBridge paramTypeForMethod:setItem index:1]];
+    void *type = [IL2CppBridge reflectionTypeForClass:valueClass];
+    if (!type) return 0;
+
+    NSUInteger applied = 0;
+    for (NSString *key in entries) {
+        if (![entries[key] isKindOfClass:NSDictionary.class]) continue;
+        NSData *data = [NSJSONSerialization dataWithJSONObject:entries[key] options:0 error:nil];
+        void *value = data ? LMObjectFromJSON([[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding], type) : NULL;
+        if (!value) continue;
+        void *args[] = { [IL2CppBridge il2CppStringFromNSString:key], value };
+        void *exception = NULL;
+        [IL2CppBridge invokeMethod:setItem onInstance:dictionary args:args outException:&exception];
+        if (!exception) applied++;
+    }
+    return applied;
+}
+
+static void LMApplyText(void) {
+    NSMutableArray<NSDictionary *> *mods = [NSMutableArray array];
+    for (NSDictionary *mod in [LetheMods mods]) {
+        if ([mod[@"enabled"] boolValue] && [mod[@"texts"] unsignedIntegerValue]) [mods addObject:mod];
+    }
+    if (!mods.count) return;
+
+    void *textClass = [IL2CppBridge classNamed:"TextDataSet" inNamespace:"" assemblyContains:"Assembly-CSharp"];
+    void *textData = LMInvoke(NULL, textClass, "get_Instance", 0, NULL);
+    if (!textData) return;
+
+    NSString *language = LMLanguage();
+    NSFileManager *fm = NSFileManager.defaultManager;
+    for (NSDictionary *mod in mods) {
+        NSString *root = [[LMRoot() stringByAppendingPathComponent:mod[@"id"]] stringByAppendingPathComponent:kLMStoredLocale];
+        NSString *folder = LMMatchingFolder(root, language) ?: LMMatchingFolder(root, @"EN");
+        if (!folder) continue;
+        NSUInteger applied = 0;
+        for (NSString *listName in [fm contentsOfDirectoryAtPath:folder error:nil]) {
+            NSString *listFolder = [folder stringByAppendingPathComponent:listName];
+            for (NSString *name in [fm contentsOfDirectoryAtPath:listFolder error:nil]) {
+                id json = LMReadJSON([listFolder stringByAppendingPathComponent:name]);
+                if ([json isKindOfClass:NSDictionary.class]) applied += LMApplyTextFile(textData, listName, json);
+            }
+        }
+        if (![gTextApplied[mod[@"id"]] isEqual:@(applied)]) ZLog(@"[Lethe] %@: applied %lu text entries (%@)", mod[@"name"], (unsigned long)applied, folder.lastPathComponent);
+        gTextApplied[mod[@"id"]] = @(applied);
+    }
+}
+
 static void LMChanged(void) {
+    @synchronized (gContent) {
+        [gContent removeAllObjects];
+    }
     dispatch_async(LMQueue(), ^{
         gGeneration++;
         if (gUserAuth && !gSyncing) LMStartSync();
@@ -198,8 +465,9 @@ static void LMChanged(void) {
         }
 
         BOOL isData = [parts[index] isEqualToString:kLMDataFolder] && index + 2 < parts.count;
+        BOOL isText = [parts[index] isEqualToString:kLMLocaleFolder] && index + 4 == parts.count;
         NSString *kind = isData ? parts[index + 1] : nil;
-        if (!kind || ![LMKinds() containsObject:kind]) {
+        if ((!kind || !LMValidKind(kind)) && !isText) {
             [mod[@"unsupported"] addObject:kind ?: parts[index]];
             continue;
         }
@@ -207,9 +475,10 @@ static void LMChanged(void) {
 
         id json = LMReadJSON(path);
         BOOL valid = [json isKindOfClass:NSDictionary.class] &&
-                     ([kind isEqualToString:kLMUnlistedKind] || [json[@"list"] isKindOfClass:NSArray.class]);
-        if (!valid) [mod[@"errors"] addObject:[NSString stringWithFormat:@"%@/%@", kind, parts.lastObject]];
-        else [mod[@"files"] addObject:@{@"kind": kind, @"path": path}];
+                     (isText || [kind isEqualToString:kLMUnlistedKind] || [json[@"list"] isKindOfClass:NSArray.class]);
+        NSString *folder = isText ? [NSString pathWithComponents:@[kLMStoredLocale, parts[index + 1], parts[index + 2]]] : kind;
+        if (!valid) [mod[@"errors"] addObject:[NSString stringWithFormat:@"%@/%@", folder, parts.lastObject]];
+        else [mod[@"files"] addObject:@{@"folder": folder, @"kind": kind ?: kLMStoredLocale, @"path": path}];
     }
 
     if (!found.count) [lines addObject:[NSString stringWithFormat:@"%@: no Lethe mod found", url.lastPathComponent]];
@@ -238,7 +507,7 @@ static void LMChanged(void) {
         BOOL copied = YES;
         for (NSDictionary *file in mod[@"files"]) {
             NSString *kind = file[@"kind"];
-            NSString *folder = [destination stringByAppendingPathComponent:kind];
+            NSString *folder = [destination stringByAppendingPathComponent:file[@"folder"]];
             [fm createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:nil];
             NSUInteger number = kinds[kind].unsignedIntegerValue;
             NSString *target = [folder stringByAppendingPathComponent:
@@ -246,11 +515,14 @@ static void LMChanged(void) {
             copied = [fm copyItemAtPath:file[@"path"] toPath:target error:nil] && copied;
             kinds[kind] = @(number + 1);
         }
+        NSNumber *texts = kinds[kLMStoredLocale] ?: @0;
+        [kinds removeObjectForKey:kLMStoredLocale];
 
         NSDictionary *info = @{@"name": name,
                                @"enabled": existing[@"enabled"] ?: @YES,
                                @"added": existing[@"added"] ?: NSDate.date,
                                @"kinds": kinds,
+                               @"texts": texts,
                                @"unsupported": [mod[@"unsupported"] allObjects]};
         if (!copied || ![info writeToFile:LMInfoPath(modID) atomically:YES]) {
             [fm removeItemAtPath:destination error:nil];
@@ -298,11 +570,49 @@ static void LMChanged(void) {
         if (![mod[@"enabled"] boolValue]) continue;
         NSString *state = pending ? @"Uploading\u2026" : (results[kind] ?: (signedIn ? @"Not uploaded" : @"Uploads at sign-in"));
         [lines addObject:state];
+        if ([kind isEqualToString:kLMUnlistedKind]) continue;
+        BOOL served = NO;
+        @synchronized (gServed) {
+            served = [gServed containsObject:kind];
+        }
+        [lines addObject:served ? @"Loaded by the game" : (gContentHooked ? @"Not read by the game yet" : @"Game loader not installed")];
+    }
+    NSUInteger texts = [mod[@"texts"] unsignedIntegerValue];
+    if (texts) {
+        [lines addObject:[NSString stringWithFormat:@"Text (%lu file%@)", (unsigned long)texts, texts == 1 ? @"" : @"s"]];
+        NSNumber *applied = gTextApplied[mod[@"id"]];
+        if ([mod[@"enabled"] boolValue]) {
+            [lines addObject:applied ? [NSString stringWithFormat:@"%@ entries applied", applied] : @"Applies when the next screen loads"];
+        }
     }
     if ([mod[@"unsupported"] count]) {
         [lines addObject:[NSString stringWithFormat:@"Not loaded: %@", [mod[@"unsupported"] componentsJoinedByString:@", "]]];
     }
     return [lines componentsJoinedByString:@"\n"];
+}
+
++ (void)startContentLoading {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        zs_on_unity_ready(^{
+            LMHookStaticData();
+        });
+        zs_on_scene_changed(^(int32_t state, int32_t previousState) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                LMApplyText();
+            });
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+                LMApplyText();
+            });
+        });
+    });
+}
+
++ (void)initialize {
+    if (self != LetheMods.class) return;
+    gContent = [NSMutableDictionary dictionary];
+    gServed = [NSMutableSet set];
+    gTextApplied = [NSMutableDictionary dictionary];
 }
 
 + (void)syncWithUserAuth:(NSDictionary *)userAuth completion:(dispatch_block_t)completion {

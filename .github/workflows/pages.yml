@@ -10,7 +10,7 @@ on:
       - 'site/**'
       - '.github/workflows/pages.yml'
   workflow_run:
-    workflows: ["Build Nightly release", "Release Tweak"]
+    workflows: ["Release Tweak"]
     types: [completed]
 
 permissions:
