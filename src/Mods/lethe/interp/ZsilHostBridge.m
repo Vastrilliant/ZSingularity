@@ -618,6 +618,7 @@ BOOL ZsilInstallIl2CppHost(ZsilVm *vm) {
     host.class_name = hs_class_name;
     host.find_method = hs_find_method;
     host.describe_method = hs_describe_method;
+    host.patch_vtable = hs_patch_vtable;
     vm->host = host;
     vm->hasHost = 1;
     zsil_shims_set_logger(hs_plugin_log);
