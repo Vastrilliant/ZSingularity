@@ -4,6 +4,8 @@
 #import "IL2CppIntrospection.h"
 #import "ZTweakLog.h"
 
+#import <CoreGraphics/CoreGraphics.h>
+#import <ImageIO/ImageIO.h>
 #import <dlfcn.h>
 #include <string.h>
 
@@ -19,6 +21,7 @@ static NSMutableDictionary<NSString *, NSString *> *gAppearanceVFX;
 static NSMutableDictionary<NSString *, NSMutableArray<NSString *> *> *gSpriteMotions;
 static NSMutableDictionary<NSString *, NSMutableDictionary<NSString *, NSDictionary *> *> *gSpriteMotionSpecs;
 static NSMutableDictionary<NSString *, NSArray<NSDictionary *> *> *gProps;
+static NSMutableDictionary<NSString *, NSMutableArray<NSValue *> *> *gSpriteFrames;
 static NSMutableSet<NSString *> *gSpriteMotionAppearances;
 static NSMutableDictionary<NSString *, NSString *> *gDashboardBundles;
 static NSMutableDictionary<NSString *, NSString *> *gScreenBundles;
@@ -145,6 +148,155 @@ static void MotionsRegisterCharacter(NSString *charDir, NSString *appearanceID) 
           (unsigned long)gProps[appearanceID].count, gAppearanceVFX[appearanceID] ? @"yes" : @"no"]);
 }
 
+static BOOL MotionsObjectAlive(void *object) {
+    return object && *(void **)((uint8_t *)object + 0x10);
+}
+
+static void *MotionsInvoke(void *instance, void *klass, const char *name, int argCount, void **args) {
+    const void *method = klass ? [IL2CppBridge methodOnClass:klass name:name argCount:argCount] : NULL;
+    if (!method) return NULL;
+    void *exception = NULL;
+    void *result = [IL2CppBridge invokeMethod:method onInstance:instance args:args outException:&exception];
+    return exception ? NULL : result;
+}
+
+static void MotionsRetainUnityObject(void *object) {
+    if (!object) return;
+    uintptr_t (*gcHandle)(void *, bool) = dlsym(RTLD_DEFAULT, "il2cpp_gchandle_new");
+    if (gcHandle) gcHandle(object, false);
+    int32_t hideFlags = 61;
+    void *args[] = { &hideFlags };
+    MotionsInvoke(object, [IL2CppBridge classOfInstance:object], "set_hideFlags", 1, args);
+}
+
+static NSMutableData *MotionsDecodePNG(NSString *path, int32_t *outWidth, int32_t *outHeight) {
+    CGImageSourceRef source = CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:path], NULL);
+    if (!source) return nil;
+    CGImageRef image = CGImageSourceCreateImageAtIndex(source, 0, NULL);
+    CFRelease(source);
+    if (!image) return nil;
+    size_t width = CGImageGetWidth(image);
+    size_t height = CGImageGetHeight(image);
+    if (!width || !height || width > 4096 || height > 4096) {
+        CGImageRelease(image);
+        return nil;
+    }
+    NSMutableData *pixels = [NSMutableData dataWithLength:width * height * 4];
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef context = CGBitmapContextCreate(pixels.mutableBytes, width, height, 8, width * 4, space,
+                                                 (CGBitmapInfo)kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(space);
+    if (!context) {
+        CGImageRelease(image);
+        return nil;
+    }
+    CGContextTranslateCTM(context, 0, height);
+    CGContextScaleCTM(context, 1, -1);
+    CGContextDrawImage(context, CGRectMake(0, 0, width, height), image);
+    CGContextRelease(context);
+    CGImageRelease(image);
+    uint8_t *bytes = pixels.mutableBytes;
+    for (size_t i = 0; i < width * height * 4; i += 4) {
+        uint8_t alpha = bytes[i + 3];
+        if (!alpha || alpha == 255) continue;
+        for (size_t c = 0; c < 3; c++) {
+            uint32_t unpremultiplied = (uint32_t)bytes[i + c] * 255u / alpha;
+            bytes[i + c] = (uint8_t)(unpremultiplied > 255u ? 255u : unpremultiplied);
+        }
+    }
+    if (outWidth) *outWidth = (int32_t)width;
+    if (outHeight) *outHeight = (int32_t)height;
+    return pixels;
+}
+
+static const void *MotionsTextureConstructor(void *textureClass) {
+    void *stringClass = [IL2CppBridge classNamed:"String" inNamespace:"System" assemblyContains:"mscorlib"];
+    void *iterator = NULL;
+    const void *method;
+    while ((method = [IL2CppBridge nextMethodOnClass:textureClass iterator:&iterator])) {
+        if (strcmp([IL2CppBridge nameOfMethod:method], ".ctor") || [IL2CppBridge paramCountOfMethod:method] != 8) continue;
+        const void *last = [IL2CppBridge paramTypeForMethod:method index:7];
+        if (last && [IL2CppBridge classFromType:last] == stringClass) return method;
+    }
+    return NULL;
+}
+
+static void *MotionsCreateSpriteFromPixels(NSMutableData *pixels, int32_t width, int32_t height, float ppu, float pivotX, float pivotY, NSString *filter) {
+    void *textureClass = [IL2CppBridge classNamed:"Texture2D" inNamespace:"UnityEngine" assemblyContains:"CoreModule"];
+    void *spriteClass = [IL2CppBridge classNamed:"Sprite" inNamespace:"UnityEngine" assemblyContains:"CoreModule"];
+    if (!pixels || !textureClass || !spriteClass) return NULL;
+    const void *constructor = MotionsTextureConstructor(textureClass);
+    void *texture = constructor ? [IL2CppBridge newObjectForClass:textureClass] : NULL;
+    if (!texture) return NULL;
+    int32_t format = 4, mipCount = 1;
+    uint8_t linear = 0, uninitialized = 0, ignoreLimit = 1;
+    void *ctorArgs[] = { &width, &height, &format, &mipCount, &linear, &uninitialized, &ignoreLimit, NULL };
+    void *exception = NULL;
+    [IL2CppBridge invokeMethod:constructor onInstance:texture args:ctorArgs outException:&exception];
+    if (exception || !MotionsObjectAlive(texture)) return NULL;
+    MotionsRetainUnityObject(texture);
+
+    void *data = pixels.mutableBytes;
+    int32_t size = (int32_t)pixels.length;
+    void *loadArgs[] = { &data, &size };
+    MotionsInvoke(texture, textureClass, "LoadRawTextureData", 2, loadArgs);
+    MotionsInvoke(texture, textureClass, "Apply", 0, NULL);
+    int32_t filterMode = ([filter isKindOfClass:NSString.class] && [filter caseInsensitiveCompare:@"point"] == NSOrderedSame) ? 0 : 1;
+    void *filterArgs[] = { &filterMode };
+    MotionsInvoke(texture, textureClass, "set_filterMode", 1, filterArgs);
+    int32_t wrapMode = 1;
+    void *wrapArgs[] = { &wrapMode };
+    MotionsInvoke(texture, textureClass, "set_wrapMode", 1, wrapArgs);
+
+    float rect[4] = { 0, 0, (float)width, (float)height };
+    float pivot[2] = { pivotX, pivotY };
+    uint32_t extrude = 0;
+    void *spriteArgs[] = { texture, rect, pivot, &ppu, &extrude };
+    void *sprite = MotionsInvoke(NULL, spriteClass, "Create", 5, spriteArgs);
+    if (sprite) MotionsRetainUnityObject(sprite);
+    return sprite;
+}
+
+static double MotionsDoubleFromArray(NSArray *array, NSUInteger index) {
+    if (!array || index >= array.count) return 0.0;
+    id value = array[index];
+    return [value isKindOfClass:NSNumber.class] ? [value doubleValue] : 0.0;
+}
+
+static NSArray<NSValue *> *MotionsLoadSpriteFrames(NSString *motionDir, NSString *label, NSDictionary *spec) {
+    NSArray *frames = [spec[@"frames"] isKindOfClass:NSArray.class] ? spec[@"frames"] : @[];
+    double ppu = MotionsDouble(spec, @"ppu", 200.0);
+    if (ppu <= 0.0) ppu = 200.0;
+    NSString *filter = [spec[@"filter"] isKindOfClass:NSString.class] ? spec[@"filter"] : @"";
+    NSMutableArray<NSValue *> *sprites = [NSMutableArray array];
+    for (NSDictionary *frame in frames) {
+        if (![frame isKindOfClass:NSDictionary.class]) continue;
+        NSString *relative = [frame[@"sprite"] isKindOfClass:NSString.class] ? frame[@"sprite"] : @"";
+        if (relative.length == 0) continue;
+        NSString *framePath = [motionDir stringByAppendingPathComponent:relative];
+        if (![NSFileManager.defaultManager fileExistsAtPath:framePath]) {
+            MLog([NSString stringWithFormat:@"[SpriteMotion] '%@' frame '%@' not found, skipping", label, relative]);
+            continue;
+        }
+        double scale = MotionsDouble(frame, @"scale", 1.0);
+        double effectivePpu = scale <= 0.0 ? ppu : ppu / scale;
+        NSArray *offset = [frame[@"offset"] isKindOfClass:NSArray.class] ? frame[@"offset"] : @[];
+        double offsetX = offset.count > 0 ? MotionsDoubleFromArray(offset, 0) : 0.0;
+        double offsetY = offset.count > 1 ? MotionsDoubleFromArray(offset, 1) : 0.0;
+        int32_t width = 0, height = 0;
+        NSMutableData *pixels = MotionsDecodePNG(framePath, &width, &height);
+        if (!pixels) {
+            MLog([NSString stringWithFormat:@"[SpriteMotion] '%@' frame '%@' could not be decoded, skipping", label, relative]);
+            continue;
+        }
+        float pivotX = width > 0 ? (float)(0.5 - offsetX * effectivePpu / (double)width) : 0.5f;
+        float pivotY = height > 0 ? (float)((0.0 - offsetY) * effectivePpu / (double)height) : 0.0f;
+        void *sprite = MotionsCreateSpriteFromPixels(pixels, width, height, (float)effectivePpu, pivotX, pivotY, filter);
+        if (sprite) [sprites addObject:[NSValue valueWithPointer:sprite]];
+    }
+    return sprites;
+}
+
 static void MotionsLoadSpriteMotions(NSString *charDir, NSString *appearanceID) {
     NSString *motionsDir = [charDir stringByAppendingPathComponent:@"motions"];
     NSMutableDictionary<NSString *, NSDictionary *> *specs = [NSMutableDictionary dictionary];
@@ -175,10 +327,19 @@ static void MotionsLoadSpriteMotions(NSString *charDir, NSString *appearanceID) 
         }
         NSDictionary *spec = MotionsParseAnimationSpec(dir, folderName);
         if (!spec) continue;
-        specs[folderName] = spec;
+        NSArray<NSValue *> *sprites = MotionsLoadSpriteFrames(dir, folderName, spec);
+        if (sprites.count == 0) {
+            MLog([NSString stringWithFormat:@"[SpriteMotion] '%@' produced no usable frames. Falling back to bundle.", folderName]);
+            continue;
+        }
+        NSMutableDictionary *stored = [spec mutableCopy];
+        stored[@"sprites"] = sprites;
+        specs[folderName] = stored;
         [gSpriteMotionAppearances addObject:appearanceID];
+        if (!gSpriteFrames[appearanceID]) gSpriteFrames[appearanceID] = [NSMutableArray array];
+        for (NSValue *box in sprites) [gSpriteFrames[appearanceID] addObject:box];
         MLog([NSString stringWithFormat:@"[SpriteMotion] Loaded '%@' for %@: %lu frames, %.2fs, %lu sfx",
-              folderName, appearanceID, (unsigned long)[spec[@"frames"] count], [spec[@"duration"] doubleValue],
+              folderName, appearanceID, (unsigned long)sprites.count, [spec[@"duration"] doubleValue],
               (unsigned long)[spec[@"sfx"] count]]);
     }
     if (specs.count) gSpriteMotionSpecs[appearanceID] = specs;
@@ -483,6 +644,7 @@ static void MotionsLoadAll(void) {
     [gLoadedBundles removeAllObjects];
     [gMotionSpecs removeAllObjects];
     [gSpriteMotionSpecs removeAllObjects];
+    [gSpriteFrames removeAllObjects];
     [gProps removeAllObjects];
     [gSpriteMotionAppearances removeAllObjects];
     [gSpriteMotions removeAllObjects];
@@ -521,6 +683,7 @@ static void MotionsUnloadAll(void) {
     [gLoadedBundles removeAllObjects];
     [gMotionSpecs removeAllObjects];
     [gSpriteMotionSpecs removeAllObjects];
+    [gSpriteFrames removeAllObjects];
     [gProps removeAllObjects];
     [gSpriteMotionAppearances removeAllObjects];
     [gSpriteMotions removeAllObjects];
@@ -1294,6 +1457,7 @@ void zs_motions_install(void) {
         gAppearanceVFX = [NSMutableDictionary dictionary];
         gSpriteMotions = [NSMutableDictionary dictionary];
         gSpriteMotionSpecs = [NSMutableDictionary dictionary];
+        gSpriteFrames = [NSMutableDictionary dictionary];
         gProps = [NSMutableDictionary dictionary];
         gSpriteMotionAppearances = [NSMutableSet set];
         gDashboardBundles = [NSMutableDictionary dictionary];
