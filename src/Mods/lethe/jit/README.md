@@ -31,9 +31,12 @@ License: GPL-3.0-or-later (Madeira Converter Exception)
 
 `src/Mods/lethe/interp/ZsilJit.c` uses the same protocol: it checks
 `CS_DEBUGGED` via `csops`, installs the SIGTRAP fallback handler for
-`brk #0xf00d`, asks the debugger script to turn a probe page executable
-(`x16 = 1`) or falls back to a direct RWX mapping, and exposes the
-`zsil_jit_is_acquired()` gate that all managed loading waits on.
+`brk #0xf00d`, tries a direct RWX mapping first, and on TXM devices asks the
+debugger to allocate and bless an executable region (`x16 = 1`, `x0 = NULL`),
+exposing the `zsil_jit_is_acquired()` gate that all managed loading waits on.
+After acquisition an `mmap` wrapper (only for callers inside
+`ZSingularity.dylib`) asks the debugger for blessed, writable arenas for
+Mono's `PROT_EXEC` JIT allocations.
 
 `src/Mods/lethe/jit/ZSJitHelper.m` talks to the appex through `NSExtension`
 (principal class `ZSJitHelperHandler`, request key `zsjit-request`, response key

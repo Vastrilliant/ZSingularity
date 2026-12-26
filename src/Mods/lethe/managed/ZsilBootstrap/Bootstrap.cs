@@ -5,6 +5,7 @@ using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Runtime.Loader;
+using System.Text;
 using AsmResolver.DotNet;
 using AssetRipper.Primitives;
 using BepInEx.Logging;
@@ -21,6 +22,47 @@ namespace ZsilBootstrap
     {
         [DllImport("__Internal", CallingConvention = CallingConvention.Cdecl)]
         public static extern void zsil_mono_log_message(string message);
+    }
+
+    internal sealed class ZsilLogWriter : TextWriter
+    {
+        private readonly StringBuilder buffer = new StringBuilder();
+        private readonly string logPath;
+        private readonly object gate = new object();
+
+        public ZsilLogWriter(string logPath)
+        {
+            this.logPath = logPath;
+        }
+
+        public override Encoding Encoding => Encoding.UTF8;
+
+        public override void Write(char value)
+        {
+            if (value == '\n') FlushLine();
+            else if (value != '\r') buffer.Append(value);
+        }
+
+        private void FlushLine()
+        {
+            string line = buffer.ToString();
+            buffer.Clear();
+            if (line.Length == 0) return;
+            try { ZsilNative.zsil_mono_log_message(line); } catch (Exception) { }
+            if (!string.IsNullOrEmpty(logPath))
+            {
+                try
+                {
+                    lock (gate)
+                    {
+                        File.AppendAllText(logPath, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff") + " " + line + "\n");
+                    }
+                }
+                catch (Exception)
+                {
+                }
+            }
+        }
     }
 
     internal sealed class ZsilBepInExLogListener : ILogListener
@@ -51,6 +93,13 @@ namespace ZsilBootstrap
 
         public static int Run()
         {
+            string logPath = Environment.GetEnvironmentVariable("ZSIL_LOG_PATH");
+            if (!string.IsNullOrEmpty(logPath))
+            {
+                var writer = new ZsilLogWriter(logPath);
+                Console.SetOut(writer);
+                Console.SetError(writer);
+            }
             string gameBinary = Environment.GetEnvironmentVariable("ZSIL_GAME_BINARY");
             string metadata = Environment.GetEnvironmentVariable("ZSIL_GLOBAL_METADATA");
             string unityVersion = Environment.GetEnvironmentVariable("ZSIL_UNITY_VERSION");

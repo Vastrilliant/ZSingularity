@@ -3,6 +3,7 @@
 #import "Mods.h"
 #import "IL2CppIntrospection.h"
 #import "ZsilHostBridge.h"
+#import "ZsilDetour.h"
 #import "ZsilJit.h"
 #import "ZsilMonoHost.h"
 #import "jit/ZSJitHelper.h"
@@ -54,8 +55,46 @@ static NSString *LMStaticDir(void) {
     return documents ? [documents stringByAppendingPathComponent:@"LetheStatic"] : nil;
 }
 
+static NSString *LMJitLogPath(void) {
+    NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    return documents ? [documents stringByAppendingPathComponent:@"LetheInterp/jit.log"] : nil;
+}
+
+static void LMAppendJitLog(NSString *line) {
+    if (line.length == 0) return;
+    NSString *path = LMJitLogPath();
+    if (!path) return;
+    static NSLock *lock;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{ lock = [NSLock new]; });
+    [lock lock];
+    NSFileManager *fm = NSFileManager.defaultManager;
+    [fm createDirectoryAtPath:[path stringByDeletingLastPathComponent] withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString *text = [NSString stringWithFormat:@"%@ %@\n", [NSDate date], line];
+    NSData *data = [text dataUsingEncoding:NSUTF8StringEncoding];
+    if ([fm fileExistsAtPath:path]) {
+        NSFileHandle *handle = [NSFileHandle fileHandleForWritingAtPath:path];
+        if (handle) {
+            [handle seekToEndOfFile];
+            [handle writeData:data];
+            [handle closeFile];
+        }
+    } else {
+        [data writeToFile:path atomically:YES];
+    }
+    [lock unlock];
+}
+
+static void LMJitLogger(int level, const char *message) {
+    NSString *text = [NSString stringWithFormat:@"[Zsil:%d] %s", level, message ? message : ""];
+    ZLog(@"[LetheInterp] %@", text);
+    LMAppendJitLog([@"[LetheInterp] " stringByAppendingString:text]);
+}
+
 static void LMMonoLogger(int level, const char *message) {
-    ZLog(@"[LetheInterp] [mono:%d] %s", level, message ? message : "");
+    NSString *text = [NSString stringWithFormat:@"[mono:%d] %s", level, message ? message : ""];
+    ZLog(@"[LetheInterp] %@", text);
+    LMAppendJitLog([@"[LetheInterp] " stringByAppendingString:text]);
 }
 
 static NSString *LMHeader(NSDictionary *headers, NSString *name) {
@@ -120,7 +159,16 @@ static NSString *LMMD5HexOfFile(NSString *path) {
     [NSUserDefaults.standardUserDefaults setBool:enabled forKey:kAutoEnableJitKey];
 }
 
++ (void)installJitLoggers {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        zsil_jit_set_logger(LMJitLogger);
+        zsil_detour_set_logger(LMJitLogger);
+    });
+}
+
 + (BOOL)acquireJit {
+    [self installJitLoggers];
     if (zsil_jit_is_acquired()) return YES;
     if (!zsil_jit_acquire()) {
         ZLog(@"[LetheInterp] JIT not acquired: %s", zsil_jit_last_error());
@@ -256,6 +304,7 @@ static NSString *LMMD5HexOfFile(NSString *path) {
 
 + (void)acquireJitWithCompletion:(void (^)(BOOL))completion {
     if (!completion) return;
+    [self installJitLoggers];
     if (zsil_jit_is_acquired()) {
         completion(YES);
         return;
@@ -591,6 +640,8 @@ static NSString *LMMD5HexOfFile(NSString *path) {
         return NO;
     }
     gBootstrapAssembly = bootstrap;
+    NSString *logPath = LMJitLogPath();
+    if (logPath) setenv("ZSIL_LOG_PATH", logPath.UTF8String, 1);
     int32_t result = -1;
     int status = zsil_mono_invoke_named_int(bootstrap, "ZsilBootstrap", "Bootstrap", "Run", &result);
     if (status != ZSIL_MONO_OK) {
