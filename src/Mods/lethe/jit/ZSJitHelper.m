@@ -119,6 +119,13 @@ static BOOL ZSJitRouteToTarget(NSString **outInterface, NSString **outAddress) {
     return ok;
 }
 
+static NSString *ZSJitConnectFailure(NSString *iface, NSString *address, int code) {
+    if (code == EPERM) {
+        return [NSString stringWithFormat:@"Local Network access blocked connecting to %@ via %@ %@ (Operation not permitted)", kLocalDevVPNAddress, iface, address];
+    }
+    return [NSString stringWithFormat:@"connect failed via %@: %s", iface, strerror(code)];
+}
+
 static void ZSJitDNSServiceRegisterReply(DNSServiceRef sdRef, DNSServiceFlags flags, DNSServiceErrorType errorCode,
                                           const char *name, const char *regtype, const char *domain, void *context) {
     (void)sdRef;
@@ -368,14 +375,14 @@ static void ZSJitPinCallback(const char *pin, void *context) {
             socklen_t len = sizeof(err);
             getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len);
             connected = err == 0;
-            if (!connected) failure = [NSString stringWithFormat:@"connect failed via %@: %s", iface, strerror(err)];
+            if (!connected) failure = ZSJitConnectFailure(iface, address, err);
         } else if (ready == 0) {
             failure = [NSString stringWithFormat:@"timed out connecting to %@ via %@ %@", kLocalDevVPNAddress, iface, address];
         } else {
-            failure = [NSString stringWithFormat:@"connect failed via %@: %s", iface, strerror(errno)];
+            failure = ZSJitConnectFailure(iface, address, errno);
         }
     } else if (!connected) {
-        failure = [NSString stringWithFormat:@"connect failed via %@: %s", iface, strerror(errno)];
+        failure = ZSJitConnectFailure(iface, address, errno);
     }
     close(fd);
     if (connected) {

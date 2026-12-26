@@ -26,6 +26,12 @@
 	</array>
 	<key>MinimumOSVersion</key>
 	<string>17.4</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Used to connect to this device's developer services for JIT enablement.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_remotepairing-pairable-host._tcp</string>
+	</array>
 	<key>NSExtension</key>
 	<dict>
 		<key>NSExtensionAttributes</key>

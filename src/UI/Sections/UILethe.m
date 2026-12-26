@@ -286,7 +286,7 @@ static const CGFloat kZSLetheDeleteGap = 8;
             if (vpn == ZSJitLoopbackStatusMissing) {
                 strongSelf.jitLabel.text = [NSString stringWithFormat:@"JIT: not enabled — LocalDevVPN is not connected (%@). Connect LocalDevVPN before enabling JIT.", detail ?: @"10.7.0.1 is unreachable"];
             } else if (vpn == ZSJitLoopbackStatusBlocked) {
-                strongSelf.jitLabel.text = [NSString stringWithFormat:@"JIT: not enabled — LocalDevVPN route present, but probing it failed (%@).", detail ?: @"unknown"];
+                strongSelf.jitLabel.text = [NSString stringWithFormat:@"JIT: not enabled — LocalDevVPN is present, but the probe was blocked (%@). Allow Local Network for this app in Settings > Privacy & Security > Local Network. Enable JIT will still try.", detail ?: @"unknown"];
             }
         });
     });

@@ -139,7 +139,7 @@ static NSString *LMMD5HexOfFile(NSString *path) {
                 return;
             }
             if (vpn == ZSJitLoopbackStatusBlocked) {
-                ZLog(@"[LetheInterp] LocalDevVPN route is present but its probe failed (%@); trying JIT anyway", detail ?: @"unknown");
+                ZLog(@"[LetheInterp] LocalDevVPN route is present but the TCP probe failed (%@); continuing to enable JIT through the helper", detail ?: @"unknown");
             }
             gLastJitMessage = nil;
             [ZSJitHelper enableJitWithCompletion:^(BOOL success, NSString *message) {
