@@ -111,6 +111,10 @@ static const CGFloat kZSLetheDeleteGap = 8;
 
 @interface ZSLetheModsView () <UIDocumentPickerDelegate>
 @property (nonatomic, strong) id observer;
+@property (nonatomic, strong) UIButton *updateButton;
+@property (nonatomic, strong) UILabel *updateLabel;
+@property (nonatomic, copy) NSArray<NSDictionary *> *pendingUpdates;
+@property (nonatomic, assign) BOOL checkingUpdates;
 @end
 
 @implementation ZSLetheModsView
@@ -149,6 +153,22 @@ static const CGFloat kZSLetheDeleteGap = 8;
     mtCard.layer.borderColor = [zs_accent_green_color() colorWithAlphaComponent:0.2].CGColor;
     [self addArrangedSubview:mtCard];
 
+    self.updateButton = zs_make_grouped_action_button(@"Check DLL Updates", [UIColor colorWithRed:0.55 green:0.42 blue:1.0 alpha:1.0]);
+    [self.updateButton addTarget:self action:@selector(updateButtonTapped) forControlEvents:UIControlEventTouchUpInside];
+    UIView *updateCard = zs_make_grouped_action_card(@[self.updateButton]);
+    updateCard.layer.borderWidth = 1;
+    updateCard.layer.borderColor = [zs_accent_green_color() colorWithAlphaComponent:0.2].CGColor;
+    [self addArrangedSubview:updateCard];
+
+    UILabel *updateLabel = [[UILabel alloc] init];
+    updateLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    updateLabel.textColor = [UIColor colorWithWhite:1 alpha:0.6];
+    updateLabel.font = zs_mono_font(10, UIFontWeightRegular);
+    updateLabel.numberOfLines = 0;
+    updateLabel.text = @"Checks api.lethelc.site for newer Lethe, ModularSkillScripts and motions DLLs.";
+    self.updateLabel = updateLabel;
+    [self addArrangedSubview:updateLabel];
+
     __weak typeof(self) weakSelf = self;
     _observer = [NSNotificationCenter.defaultCenter addObserverForName:ZSLetheModsDidChangeNotification
                                                                 object:nil
@@ -157,11 +177,89 @@ static const CGFloat kZSLetheDeleteGap = 8;
         [weakSelf reload];
     }];
     [self reload];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [weakSelf checkDllUpdates];
+    });
     return self;
 }
 
 - (void)dealloc {
     if (_observer) [NSNotificationCenter.defaultCenter removeObserver:_observer];
+}
+
+- (void)checkDllUpdates {
+    if (self.checkingUpdates) return;
+    self.checkingUpdates = YES;
+    self.updateButton.enabled = NO;
+    [self.updateButton setTitle:@"Checking DLL updates..." forState:UIControlStateNormal];
+    __weak typeof(self) weakSelf = self;
+    [LetheInterpLoader checkForDllUpdatesWithCompletion:^(NSArray<NSDictionary *> *updates, NSString *error) {
+        ZSLetheModsView *strongSelf = weakSelf;
+        if (!strongSelf) return;
+        strongSelf.checkingUpdates = NO;
+        strongSelf.updateButton.enabled = YES;
+        strongSelf.pendingUpdates = updates ?: @[];
+        NSMutableArray<NSString *> *available = [NSMutableArray array];
+        NSMutableArray<NSString *> *failures = [NSMutableArray array];
+        for (NSDictionary *entry in strongSelf.pendingUpdates) {
+            if (entry[@"error"]) {
+                [failures addObject:[NSString stringWithFormat:@"%@: %@", entry[@"name"], entry[@"error"]]];
+                continue;
+            }
+            if (![entry[@"needsUpdate"] boolValue]) continue;
+            BOOL installed = [entry[@"installed"] boolValue];
+            [available addObject:installed ? entry[@"name"] : [NSString stringWithFormat:@"%@ (not installed)", entry[@"name"]]];
+        }
+        if (available.count > 0) {
+            [strongSelf.updateButton setTitle:[NSString stringWithFormat:@"Install DLL Updates (%lu)", (unsigned long)available.count]
+                                      forState:UIControlStateNormal];
+            strongSelf.updateLabel.text = [NSString stringWithFormat:@"Update available: %@", [available componentsJoinedByString:@", "]];
+            if (failures.count > 0) {
+                strongSelf.updateLabel.text = [strongSelf.updateLabel.text stringByAppendingFormat:@"\n%@", [failures componentsJoinedByString:@"\n"]];
+            }
+            return;
+        }
+        [strongSelf.updateButton setTitle:@"Check DLL Updates" forState:UIControlStateNormal];
+        if (failures.count > 0) {
+            strongSelf.updateLabel.text = [NSString stringWithFormat:@"Update check failed: %@", [failures componentsJoinedByString:@"; "]];
+        } else if (error.length > 0) {
+            strongSelf.updateLabel.text = [NSString stringWithFormat:@"Update check failed: %@", error];
+        } else {
+            strongSelf.updateLabel.text = @"All DLLs are up to date.";
+        }
+    }];
+}
+
+- (void)updateButtonTapped {
+    NSMutableArray<NSString *> *needed = [NSMutableArray array];
+    for (NSDictionary *entry in self.pendingUpdates) {
+        if (!entry[@"error"] && [entry[@"needsUpdate"] boolValue]) [needed addObject:entry[@"name"]];
+    }
+    if (needed.count == 0) {
+        [self checkDllUpdates];
+        return;
+    }
+    if (self.checkingUpdates) return;
+    self.checkingUpdates = YES;
+    self.updateButton.enabled = NO;
+    [self.updateButton setTitle:@"Installing DLL updates..." forState:UIControlStateNormal];
+    __weak typeof(self) weakSelf = self;
+    [LetheInterpLoader installDllUpdatesWithCompletion:^(BOOL success, NSString *message) {
+        ZSLetheModsView *strongSelf = weakSelf;
+        if (!strongSelf) return;
+        strongSelf.checkingUpdates = NO;
+        strongSelf.updateButton.enabled = YES;
+        strongSelf.pendingUpdates = @[];
+        [strongSelf.updateButton setTitle:@"Check DLL Updates" forState:UIControlStateNormal];
+        strongSelf.updateLabel.text = message;
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:success ? @"DLL Updates Installed" : @"DLL Update Failed"
+                                                                       message:message
+                                                                preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [zs_key_window().rootViewController presentViewController:alert animated:YES completion:nil];
+        });
+    }];
 }
 
 - (NSArray<ZSLetheModCard *> *)cards {

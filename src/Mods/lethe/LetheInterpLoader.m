@@ -1,20 +1,70 @@
 #import "LetheInterpLoader.h"
 #import "Lethe.dll.h"
+#import "Mods.h"
 #import "ZsilHostBridge.h"
+#import "ZsilMonoHost.h"
 #import "zsil_hook.h"
 #import "zsil_internal.h"
 #import "ZTweakLog.h"
 
+#import <CommonCrypto/CommonDigest.h>
+#import <dlfcn.h>
+#import <mach-o/dyld.h>
+#import <mach-o/getsect.h>
+
+#include <stdio.h>
 #include <string.h>
 
 static NSString * const kDllFolder = @"dlls";
 static NSString * const kDllModsEnabledKey = @"ZSDllModsEnabled";
 static NSString * const kMTCustomScriptsEnabledKey = @"ZSMTCustomScriptsEnabled";
 static NSString * const kMTCustomScriptsName = @"MTCustomScripts";
+static NSString * const kDllUpdateBase = @"https://api.lethelc.site/";
+static NSString * const kRuntimeFolder = @"LetheInterp/runtime";
 
 static ZsilVm *gVm;
 static NSMutableArray<NSValue *> *gAssemblies;
+static NSMutableArray<NSValue *> *gMonoAssemblies;
 static BOOL gStaticDllsLoaded;
+static BOOL gMonoStarted;
+static int gMonoState;
+
+static NSString *LMStaticDir(void) {
+    NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    return documents ? [documents stringByAppendingPathComponent:@"LetheStatic"] : nil;
+}
+
+static void LMMonoLogger(int level, const char *message) {
+    ZLog(@"[LetheInterp] [mono:%d] %s", level, message ? message : "");
+}
+
+static NSString *LMHeader(NSDictionary *headers, NSString *name) {
+    for (NSString *key in headers) {
+        if ([key caseInsensitiveCompare:name] != NSOrderedSame) continue;
+        id value = headers[key];
+        return [value isKindOfClass:NSString.class] ? value : nil;
+    }
+    return nil;
+}
+
+static NSString *LMTrimETag(NSString *etag) {
+    if (![etag isKindOfClass:NSString.class]) return @"";
+    return [[etag stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"\"W/"]] lowercaseString];
+}
+
+static NSString *LMMD5HexOfData(NSData *data) {
+    if (!data) return nil;
+    unsigned char digest[CC_MD5_DIGEST_LENGTH];
+    CC_MD5(data.bytes, (CC_LONG)data.length, digest);
+    NSMutableString *hex = [NSMutableString stringWithCapacity:CC_MD5_DIGEST_LENGTH * 2];
+    for (int i = 0; i < CC_MD5_DIGEST_LENGTH; i++) [hex appendFormat:@"%02x", digest[i]];
+    return hex;
+}
+
+static NSString *LMMD5HexOfFile(NSString *path) {
+    NSData *data = [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:nil];
+    return LMMD5HexOfData(data);
+}
 
 @implementation LetheInterpLoader
 
@@ -134,6 +184,26 @@ static BOOL gStaticDllsLoaded;
     }
 }
 
++ (void)runMonoEntryPoints:(void *)assembly {
+    ZsilMonoEntry *entries = NULL;
+    int count = 0;
+    int status = zsil_mono_find_entries(assembly, &entries, &count);
+    const char *asmName = zsil_mono_assembly_name(assembly);
+    if (status != ZSIL_MONO_OK) {
+        ZLog(@"[LetheInterp] %s: could not list entry points: status %d %s", asmName ? asmName : "?", status, zsil_mono_last_error());
+        return;
+    }
+    for (int i = 0; i < count; i++) {
+        NSString *label = [NSString stringWithFormat:@"%s.%s", entries[i].typeName, entries[i].methodName];
+        ZLog(@"[LetheInterp] running %@", label);
+        int ist = zsil_mono_invoke_entry(assembly, &entries[i]);
+        if (ist != ZSIL_MONO_OK) {
+            ZLog(@"[LetheInterp] %@: status %d %s", label, ist, zsil_mono_last_error());
+        }
+    }
+    zsil_mono_free_entries(entries);
+}
+
 + (ZsilVm *)sharedVm {
     if (gVm) return gVm;
     gVm = zsil_vm_create(NULL);
@@ -145,9 +215,18 @@ static BOOL gStaticDllsLoaded;
 }
 
 + (BOOL)hasLoadedAssemblyNamed:(const char *)name {
-    if (!name) return NO;
+    if (!name || !gAssemblies) return NO;
     for (NSValue *box in gAssemblies) {
         const char *loaded = zsil_assembly_name((ZsilAssembly *)box.pointerValue);
+        if (loaded && strcmp(loaded, name) == 0) return YES;
+    }
+    return NO;
+}
+
++ (BOOL)hasMonoAssemblyNamed:(const char *)name {
+    if (!name || !gMonoAssemblies) return NO;
+    for (NSValue *box in gMonoAssemblies) {
+        const char *loaded = zsil_mono_assembly_name(box.pointerValue);
         if (loaded && strcmp(loaded, name) == 0) return YES;
     }
     return NO;
@@ -156,9 +235,8 @@ static BOOL gStaticDllsLoaded;
 + (NSArray<NSString *> *)staticDllPaths {
     NSMutableArray<NSString *> *paths = [NSMutableArray array];
     NSFileManager *fm = NSFileManager.defaultManager;
-    NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
-    if (!documents) return paths;
-    NSString *dir = [documents stringByAppendingPathComponent:@"LetheStatic"];
+    NSString *dir = LMStaticDir();
+    if (!dir) return paths;
     NSArray<NSString *> *names = [[fm contentsOfDirectoryAtPath:dir error:nil]
                                    sortedArrayUsingSelector:@selector(localizedStandardCompare:)];
     for (NSString *name in names) {
@@ -178,16 +256,98 @@ static BOOL gStaticDllsLoaded;
     [fm createSymbolicLinkAtPath:link withDestinationPath:[support stringByAppendingPathComponent:@"ZSLethe"] error:nil];
 }
 
++ (NSString *)runtimeDir {
+    NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    return documents ? [documents stringByAppendingPathComponent:kRuntimeFolder] : nil;
+}
+
++ (BOOL)prepareEmbeddedRuntime {
+    NSString *runtimeDir = [self runtimeDir];
+    if (!runtimeDir) return NO;
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *coreLib = [runtimeDir stringByAppendingPathComponent:@"System.Private.CoreLib.dll"];
+    Dl_info info;
+    unsigned long size = 0;
+    uint8_t *bytes = NULL;
+    if (dladdr((const void *)&LMMonoLogger, &info) != 0 && info.dli_fbase) {
+        bytes = getsectiondata((const struct mach_header_64 *)info.dli_fbase, "__DATA", "__zsbcl", &size);
+    }
+    if (!bytes || size == 0) {
+        if ([fm fileExistsAtPath:coreLib]) return YES;
+        ZLog(@"[LetheInterp] embedded managed runtime section is missing");
+        return NO;
+    }
+    NSString *marker = [runtimeDir stringByAppendingPathComponent:@".zsbcl-size"];
+    NSString *existing = [NSString stringWithContentsOfFile:marker encoding:NSUTF8StringEncoding error:nil];
+    NSString *current = [NSString stringWithFormat:@"%lu", size];
+    if (existing && [existing isEqualToString:current] && [fm fileExistsAtPath:coreLib]) return YES;
+
+    [fm removeItemAtPath:runtimeDir error:nil];
+    if (![fm createDirectoryAtPath:runtimeDir withIntermediateDirectories:YES attributes:nil error:nil]) return NO;
+    NSString *zipPath = [[runtimeDir stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"runtime.zip"];
+    NSData *sectionData = [NSData dataWithBytesNoCopy:bytes length:size freeWhenDone:NO];
+    if (![sectionData writeToFile:zipPath atomically:YES]) {
+        ZLog(@"[LetheInterp] could not write managed runtime archive");
+        return NO;
+    }
+    NSError *error = nil;
+    BOOL ok = [LunartiqueModArchive extractAllEntriesOfZipAtURL:[NSURL fileURLWithPath:zipPath]
+                                                toDirectoryURL:[NSURL fileURLWithPath:runtimeDir isDirectory:YES]
+                                                           error:&error];
+    [fm removeItemAtPath:zipPath error:nil];
+    if (!ok) {
+        ZLog(@"[LetheInterp] could not extract managed runtime: %@", error.localizedDescription ?: @"unknown error");
+        return NO;
+    }
+    [current writeToFile:marker atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    return YES;
+}
+
++ (BOOL)startMonoIfAvailable {
+    if (gMonoStarted) return YES;
+    if (gMonoState != 0) return NO;
+    gMonoState = -1;
+    zsil_mono_set_logger(LMMonoLogger);
+    if (![self prepareEmbeddedRuntime]) {
+        ZLog(@"[LetheInterp] managed runtime files unavailable; falling back to the IL interpreter");
+        return NO;
+    }
+    NSString *runtimeDir = [self runtimeDir];
+    int status = zsil_mono_start(runtimeDir.UTF8String);
+    if (status != ZSIL_MONO_OK) {
+        ZLog(@"[LetheInterp] Mono runtime failed to start: status %d %s", status, zsil_mono_last_error());
+        return NO;
+    }
+    gMonoStarted = YES;
+    gMonoState = 1;
+    return YES;
+}
+
 + (BOOL)loadStaticDlls {
     if (gStaticDllsLoaded) return YES;
     gStaticDllsLoaded = YES;
     [self prepareLethePaths];
+    NSArray<NSString *> *paths = [self staticDllPaths];
+    if ([self startMonoIfAvailable]) {
+        gMonoAssemblies = [NSMutableArray array];
+        for (NSString *path in paths) {
+            void *assembly = zsil_mono_load_assembly(path.UTF8String);
+            if (!assembly) {
+                ZLog(@"[LetheInterp] static %@: load failed: %s", path.lastPathComponent, zsil_mono_last_error());
+                continue;
+            }
+            const char *name = zsil_mono_assembly_name(assembly);
+            [gMonoAssemblies addObject:[NSValue valueWithPointer:assembly]];
+            ZLog(@"[LetheInterp] loaded static %s (%@) with Mono", name ? name : "?", path.lastPathComponent);
+        }
+        return YES;
+    }
     ZsilVm *vm = [self sharedVm];
     if (!vm) {
         ZLog(@"[LetheInterp] could not create VM");
         return NO;
     }
-    for (NSString *path in [self staticDllPaths]) {
+    for (NSString *path in paths) {
         ZsilAssembly *assembly = NULL;
         ZsilStatus status = zsil_vm_load_assembly(vm, path.UTF8String, &assembly);
         if (status != ZSIL_OK || !assembly) {
@@ -204,7 +364,9 @@ static BOOL gStaticDllsLoaded;
 + (BOOL)staticAssemblyNamed:(NSString *)name {
     if (name.length == 0) return NO;
     [self loadStaticDlls];
-    return [self hasLoadedAssemblyNamed:name.UTF8String];
+    const char *cname = name.UTF8String;
+    if ([self hasMonoAssemblyNamed:cname]) return YES;
+    return [self hasLoadedAssemblyNamed:cname];
 }
 
 + (void)startDllLoading {
@@ -213,12 +375,17 @@ static BOOL gStaticDllsLoaded;
             ZLog(@"[LetheInterp] DLL mod loading disabled");
             return;
         }
-        ZsilVm *vm = [self sharedVm];
-        if (!vm) {
-            ZLog(@"[LetheInterp] could not create VM");
-            return;
-        }
         [self loadStaticDlls];
+        BOOL mono = gMonoStarted;
+        if (mono) {
+            ZLog(@"[LetheInterp] using Mono JIT runtime %s", zsil_mono_version());
+        } else {
+            if (![self sharedVm]) {
+                ZLog(@"[LetheInterp] could not create VM");
+                return;
+            }
+            ZLog(@"[LetheInterp] using IL interpreter");
+        }
         for (NSDictionary *mod in [LetheMods mods]) {
             if (![mod[@"enabled"] boolValue]) continue;
             for (NSString *path in [self dllPathsInMod:mod]) {
@@ -226,23 +393,191 @@ static BOOL gStaticDllsLoaded;
                     ZLog(@"[LetheInterp] skipping %@ (MTCustomScripts toggle off)", path.lastPathComponent);
                     continue;
                 }
-                ZsilAssembly *assembly = NULL;
-                ZsilStatus status = zsil_vm_load_assembly(vm, path.UTF8String, &assembly);
-                if (status != ZSIL_OK || !assembly) {
-                    ZLog(@"[LetheInterp] %@: load failed %d %s", path.lastPathComponent, (int)status, vm->error);
-                    continue;
+                if (mono) {
+                    void *assembly = zsil_mono_load_assembly(path.UTF8String);
+                    if (!assembly) {
+                        ZLog(@"[LetheInterp] %@: load failed: %s", path.lastPathComponent, zsil_mono_last_error());
+                        continue;
+                    }
+                    const char *name = zsil_mono_assembly_name(assembly);
+                    [gMonoAssemblies addObject:[NSValue valueWithPointer:assembly]];
+                    ZLog(@"[LetheInterp] loaded %s (%@)", name ? name : "?", mod[@"name"] ?: @"?");
+                } else {
+                    ZsilAssembly *assembly = NULL;
+                    ZsilStatus status = zsil_vm_load_assembly(gVm, path.UTF8String, &assembly);
+                    if (status != ZSIL_OK || !assembly) {
+                        ZLog(@"[LetheInterp] %@: load failed %d %s", path.lastPathComponent, (int)status, gVm->error);
+                        continue;
+                    }
+                    const char *name = zsil_assembly_name(assembly);
+                    if (name && [self hasLoadedAssemblyNamed:name]) {
+                        ZLog(@"[LetheInterp] %@: duplicate assembly %s, using the latest copy", path.lastPathComponent, name);
+                    }
+                    [gAssemblies addObject:[NSValue valueWithPointer:assembly]];
+                    ZLog(@"[LetheInterp] loaded %s (%@)", name ? name : "?", mod[@"name"] ?: @"?");
                 }
-                const char *name = zsil_assembly_name(assembly);
-                if (name && [self hasLoadedAssemblyNamed:name]) {
-                    ZLog(@"[LetheInterp] %@: duplicate assembly %s, using the latest copy", path.lastPathComponent, name);
-                }
-                [gAssemblies addObject:[NSValue valueWithPointer:assembly]];
-                ZLog(@"[LetheInterp] loaded %s (%@)", name ? name : "?", mod[@"name"] ?: @"?");
             }
         }
-        NSArray<NSValue *> *assemblies = [gAssemblies copy];
-        for (NSValue *box in assemblies) {
-            [self runEntryPointsInAssembly:(ZsilAssembly *)box.pointerValue vm:vm];
+        if (mono) {
+            NSArray<NSValue *> *assemblies = [gMonoAssemblies copy];
+            for (NSValue *box in assemblies) [self runMonoEntryPoints:box.pointerValue];
+        } else {
+            NSArray<NSValue *> *assemblies = [gAssemblies copy];
+            for (NSValue *box in assemblies) [self runEntryPointsInAssembly:(ZsilAssembly *)box.pointerValue vm:gVm];
+        }
+    });
+}
+
++ (NSArray<NSString *> *)updateDllNames {
+    return @[@"Lethe.dll", @"ModularSkillScripts.dll", @"motions.dll"];
+}
+
++ (void)probeRemoteDll:(NSString *)name completion:(void (^)(NSDictionary *info, NSString *error))completion {
+    NSURL *url = [NSURL URLWithString:[kDllUpdateBase stringByAppendingString:name]];
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
+    request.timeoutInterval = 30;
+    [request setValue:@"bytes=0-0" forHTTPHeaderField:@"Range"];
+    [[NSURLSession.sharedSession dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        if (error) {
+            completion(nil, error.localizedDescription ?: @"network error");
+            return;
+        }
+        NSHTTPURLResponse *http = [response isKindOfClass:NSHTTPURLResponse.class] ? (NSHTTPURLResponse *)response : nil;
+        if (!http) {
+            completion(nil, @"no HTTP response");
+            return;
+        }
+        if (http.statusCode != 200 && http.statusCode != 206) {
+            completion(nil, [NSString stringWithFormat:@"HTTP %ld for %@", (long)http.statusCode, name]);
+            return;
+        }
+        NSDictionary *headers = http.allHeaderFields;
+        uint64_t total = 0;
+        NSString *range = LMHeader(headers, @"Content-Range");
+        NSRange slash = [range rangeOfString:@"/" options:NSBackwardsSearch];
+        if (slash.location != NSNotFound) total = (uint64_t)[[range substringFromIndex:slash.location + 1] longLongValue];
+        if (total == 0) total = http.expectedContentLength > 0 ? (uint64_t)http.expectedContentLength : (uint64_t)data.length;
+        NSString *etag = LMTrimETag(LMHeader(headers, @"ETag"));
+        completion(@{@"size": @(total), @"etag": etag, @"lastModified": LMHeader(headers, @"Last-Modified") ?: @""}, nil);
+    }] resume];
+}
+
++ (void)checkForDllUpdatesWithCompletion:(ZSLetheDllUpdateCompletion)completion {
+    if (!completion) return;
+    NSArray<NSString *> *names = [self updateDllNames];
+    NSString *dir = LMStaticDir();
+    NSMutableArray<NSDictionary *> *results = [NSMutableArray array];
+    NSLock *lock = [NSLock new];
+    __block NSString *firstError = nil;
+    dispatch_group_t group = dispatch_group_create();
+    for (NSString *name in names) {
+        dispatch_group_enter(group);
+        [self probeRemoteDll:name completion:^(NSDictionary *info, NSString *error) {
+            NSMutableDictionary *entry = [NSMutableDictionary dictionary];
+            entry[@"name"] = name;
+            NSString *localPath = dir ? [dir stringByAppendingPathComponent:name] : @"";
+            NSDictionary *attrs = localPath.length ? [NSFileManager.defaultManager attributesOfItemAtPath:localPath error:nil] : nil;
+            uint64_t localSize = attrs ? [attrs[NSFileSize] unsignedLongLongValue] : 0;
+            entry[@"localPath"] = localPath;
+            entry[@"localSize"] = @(localSize);
+            entry[@"installed"] = @(localSize > 0);
+            if (info) {
+                entry[@"remoteSize"] = info[@"size"];
+                entry[@"etag"] = info[@"etag"];
+                NSString *localHash = localSize > 0 ? LMMD5HexOfFile(localPath) : nil;
+                entry[@"localHash"] = localHash ?: @"";
+                entry[@"needsUpdate"] = @(!(localHash.length > 0 && [localHash isEqualToString:info[@"etag"]]));
+            } else {
+                entry[@"error"] = error ?: @"unknown error";
+            }
+            [lock lock];
+            [results addObject:entry];
+            if (error && !firstError) firstError = error;
+            [lock unlock];
+            dispatch_group_leave(group);
+        }];
+    }
+    dispatch_group_notify(group, dispatch_get_main_queue(), ^{
+        NSArray<NSDictionary *> *sorted = [results sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+            return [a[@"name"] compare:b[@"name"]];
+        }];
+        completion(sorted, firstError);
+    });
+}
+
++ (void)downloadDllNamed:(NSString *)name completion:(void (^)(NSString *installedPath, NSString *etag, NSString *error))completion {
+    NSURL *url = [NSURL URLWithString:[kDllUpdateBase stringByAppendingString:name]];
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
+    request.timeoutInterval = 120;
+    [[NSURLSession.sharedSession dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        if (error) {
+            completion(nil, nil, error.localizedDescription ?: @"network error");
+            return;
+        }
+        NSHTTPURLResponse *http = [response isKindOfClass:NSHTTPURLResponse.class] ? (NSHTTPURLResponse *)response : nil;
+        if (!http || http.statusCode != 200) {
+            completion(nil, nil, [NSString stringWithFormat:@"HTTP %ld for %@", (long)(http ? http.statusCode : 0), name]);
+            return;
+        }
+        NSString *etag = LMTrimETag(LMHeader(http.allHeaderFields, @"ETag"));
+        if (data.length == 0) {
+            completion(nil, nil, [NSString stringWithFormat:@"empty response for %@", name]);
+            return;
+        }
+        if (etag.length == 32) {
+            NSString *hash = LMMD5HexOfData(data);
+            if (![hash isEqualToString:etag]) {
+                completion(nil, nil, [NSString stringWithFormat:@"%@ failed verification", name]);
+                return;
+            }
+        }
+        NSFileManager *fm = NSFileManager.defaultManager;
+        NSString *dir = LMStaticDir();
+        if (!dir) {
+            completion(nil, nil, @"no documents directory");
+            return;
+        }
+        [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+        NSString *target = [dir stringByAppendingPathComponent:name];
+        NSString *tmp = [target stringByAppendingString:@".download"];
+        if (![data writeToFile:tmp atomically:YES]) {
+            completion(nil, nil, [NSString stringWithFormat:@"could not write %@", name]);
+            return;
+        }
+        [fm removeItemAtPath:target error:nil];
+        NSError *moveError = nil;
+        if (![fm moveItemAtPath:tmp toPath:target error:&moveError]) {
+            completion(nil, nil, moveError.localizedDescription ?: [NSString stringWithFormat:@"could not replace %@", name]);
+            return;
+        }
+        completion(target, etag, nil);
+    }] resume];
+}
+
++ (void)installDllUpdatesWithCompletion:(void (^)(BOOL, NSString *))completion {
+    if (!completion) return;
+    NSArray<NSString *> *names = [self updateDllNames];
+    NSMutableArray<NSString *> *done = [NSMutableArray array];
+    NSMutableArray<NSString *> *errors = [NSMutableArray array];
+    NSLock *lock = [NSLock new];
+    dispatch_group_t group = dispatch_group_create();
+    for (NSString *name in names) {
+        dispatch_group_enter(group);
+        [self downloadDllNamed:name completion:^(NSString *installedPath, NSString *etag, NSString *error) {
+            [lock lock];
+            if (error) [errors addObject:[NSString stringWithFormat:@"%@: %@", name, error]];
+            else if (installedPath) [done addObject:name];
+            [lock unlock];
+            dispatch_group_leave(group);
+        }];
+    }
+    dispatch_group_notify(group, dispatch_get_main_queue(), ^{
+        if (errors.count) {
+            NSString *message = [errors componentsJoinedByString:@"\n"];
+            if (done.count) message = [[NSString stringWithFormat:@"Updated %@. ", [done componentsJoinedByString:@", "]] stringByAppendingString:message];
+            completion(done.count > 0, message);
+        } else {
+            completion(YES, [NSString stringWithFormat:@"Updated %@. Restart the game to use the new files.", [done componentsJoinedByString:@", "]]);
         }
     });
 }

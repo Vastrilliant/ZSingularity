@@ -158,6 +158,42 @@ workflows:
             -I. -Isrc/Diagnostics -Isrc/Mods/Transcoder \
             src/Mods/Transcoder/Crunch.mm \
             -o Crunch.o
+      - name: Fetch Mono iOS runtime
+        script: |
+          set -euo pipefail
+
+          MONO_VERSION="9.0.23"
+          MONO_PACKAGE="microsoft.netcore.app.runtime.mono.ios-arm64"
+          MONO_SHA256="715c6e4c262d71effd3e2c7d5d673833274a7191bf80f89bad33700af79c167d"
+
+          if [[ ! -f mono/.ref ]] || [[ "$(cat mono/.ref)" != "$MONO_VERSION" ]] || [[ ! -f mono/lethe-runtime.zip ]]; then
+            rm -rf mono mono-src mono.nupkg
+            mkdir -p mono
+            curl -fsSL --retry 3 --retry-all-errors \
+              "https://api.nuget.org/v3-flatcontainer/${MONO_PACKAGE}/${MONO_VERSION}/${MONO_PACKAGE}.${MONO_VERSION}.nupkg" \
+              -o mono.nupkg
+            echo "${MONO_SHA256}  mono.nupkg" | shasum -a 256 -c -
+            unzip -q mono.nupkg -d mono-src
+            cp -R mono-src/runtimes/ios-arm64/native/include/mono-2.0 mono/mono-2.0
+            cp mono-src/runtimes/ios-arm64/native/libmonosgen-2.0.a mono/
+            cp mono-src/runtimes/ios-arm64/native/libmono-component-debugger-stub-static.a mono/
+            cp mono-src/runtimes/ios-arm64/native/libmono-component-diagnostics_tracing-stub-static.a mono/
+            cp mono-src/runtimes/ios-arm64/native/libmono-component-hot_reload-stub-static.a mono/
+            cp mono-src/runtimes/ios-arm64/native/libmono-component-marshal-ilgen-static.a mono/
+            cp mono-src/runtimes/ios-arm64/native/libSystem.Native.a mono/
+            cp mono-src/runtimes/ios-arm64/native/libSystem.Globalization.Native.a mono/
+            cp mono-src/runtimes/ios-arm64/native/libSystem.IO.Compression.Native.a mono/
+            cp mono-src/runtimes/ios-arm64/native/libSystem.Net.Security.Native.a mono/
+            mkdir -p mono/bcl
+            cp mono-src/runtimes/ios-arm64/lib/net9.0/*.dll mono/bcl/
+            cp mono-src/runtimes/ios-arm64/native/System.Private.CoreLib.dll mono/bcl/
+            (cd mono/bcl && zip -q -r ../lethe-runtime.zip .)
+            rm -rf mono-src mono.nupkg mono/bcl
+            printf '%s\n' "$MONO_VERSION" > mono/.ref
+          fi
+
+          ls -l mono/libmonosgen-2.0.a mono/lethe-runtime.zip
+
 
       - name: Compile tweak dylib
         script: |
@@ -195,14 +231,18 @@ workflows:
             -framework CoreVideo \
             -framework VideoToolbox \
             -lcompression \
+            -lz \
+            -licucore \
+            -lobjc \
             -lc++ \
             -stdlib=libc++ \
             -install_name "@rpath/ZSingularity.dylib" \
             -Wl,-ld_classic \
             -Wl,-sectcreate,__DATA,__zstips,src/Resources/tips.json \
             -Wl,-sectcreate,__DATA,__zsastcmetal,Astc.metallib \
+            -Wl,-sectcreate,__DATA,__zsbcl,mono/lethe-runtime.zip \
             -I. \
-            -Isrc/Core -Isrc/Core/RamBypass -Isrc/UI/Core -Isrc/UI/Sections -Isrc/UI/Components -Isrc/UI/Misc -Isrc/UI/Docs -Isrc/Mods -Isrc/Mods/lethe -Isrc/Mods/lethe/interp -Isrc/Mods/BundleTools -Isrc/Mods/Transcoder -Isrc/Network -Isrc/Diagnostics -Isrc/Resources -Isrc/Notifications \
+            -Isrc/Core -Isrc/Core/RamBypass -Isrc/UI/Core -Isrc/UI/Sections -Isrc/UI/Components -Isrc/UI/Misc -Isrc/UI/Docs -Isrc/Mods -Isrc/Mods/lethe -Isrc/Mods/lethe/interp -Imono/mono-2.0 -Isrc/Mods/BundleTools -Isrc/Mods/Transcoder -Isrc/Network -Isrc/Diagnostics -Isrc/Resources -Isrc/Notifications \
             src/Mods/BundleTools/UnityBundleTools.m \
             src/Mods/BundleTools/AssetExplorer.m \
             src/Core/IL2CppIntrospection.m \
@@ -236,6 +276,7 @@ workflows:
             src/Mods/lethe/interp/zsil_builtins.c \
             src/Mods/lethe/interp/zsil_hook.c \
             src/Mods/lethe/interp/zsil_shims.c \
+            src/Mods/lethe/interp/ZsilMonoHost.c \
             src/Network/LetheAuth.m \
             src/Network/LetheRedirect.m \
             src/Network/PatchManifestNetwork.m \
@@ -246,6 +287,15 @@ workflows:
             Crunch.o \
             Astc.o \
             astcenc-obj/*.o \
+            -Wl,-force_load,mono/libmonosgen-2.0.a \
+            mono/libmono-component-debugger-stub-static.a \
+            mono/libmono-component-diagnostics_tracing-stub-static.a \
+            mono/libmono-component-hot_reload-stub-static.a \
+            mono/libmono-component-marshal-ilgen-static.a \
+            -Wl,-force_load,mono/libSystem.Native.a \
+            -Wl,-force_load,mono/libSystem.Globalization.Native.a \
+            -Wl,-force_load,mono/libSystem.IO.Compression.Native.a \
+            -Wl,-force_load,mono/libSystem.Net.Security.Native.a \
             -o ZSingularity.dylib
 
       - name: Ad-hoc codesign
