@@ -166,17 +166,50 @@ static void MotionsLoadMod(NSString *modDir) {
     }
 }
 
+static NSDictionary *MotionsParseSkillData(NSString *path) {
+    NSData *data = [NSData dataWithContentsOfFile:path];
+    id json = data ? [NSJSONSerialization JSONObjectWithData:data options:NSJSONReadingAllowFragments error:nil] : nil;
+    if (![json isKindOfClass:NSDictionary.class]) return nil;
+    NSArray *coins = [json[@"coins"] isKindOfClass:NSArray.class] ? json[@"coins"] : nil;
+    if (!coins) return nil;
+    NSMutableArray<NSDictionary *> *parsedCoins = [NSMutableArray array];
+    for (id rawCoin in coins) {
+        if (![rawCoin isKindOfClass:NSDictionary.class]) continue;
+        NSDictionary *coin = rawCoin;
+        NSMutableDictionary *parsed = [NSMutableDictionary dictionary];
+        if ([coin[@"totalDuration"] isKindOfClass:NSNumber.class]) parsed[@"totalDuration"] = coin[@"totalDuration"];
+        NSArray *phases = [coin[@"phases"] isKindOfClass:NSArray.class] ? coin[@"phases"] : @[];
+        NSArray *hitCheckers = [coin[@"hitCheckers"] isKindOfClass:NSArray.class] ? coin[@"hitCheckers"] : @[];
+        NSArray *zooms = [coin[@"zooms"] isKindOfClass:NSArray.class] ? coin[@"zooms"] : @[];
+        NSArray *rotates = [coin[@"rotates"] isKindOfClass:NSArray.class] ? coin[@"rotates"] : @[];
+        NSArray *shakes = [coin[@"shakes"] isKindOfClass:NSArray.class] ? coin[@"shakes"] : @[];
+        NSArray *vfx = [coin[@"vfx"] isKindOfClass:NSArray.class] ? coin[@"vfx"] : @[];
+        parsed[@"phaseCount"] = @(phases.count);
+        parsed[@"hitCheckerCount"] = @(hitCheckers.count);
+        parsed[@"zoomCount"] = @(zooms.count);
+        parsed[@"rotateCount"] = @(rotates.count);
+        parsed[@"shakeCount"] = @(shakes.count);
+        parsed[@"vfxCount"] = @(vfx.count);
+        [parsedCoins addObject:parsed];
+    }
+    return @{@"path": path, @"coins": parsedCoins};
+}
+
 static NSUInteger MotionsValidateDefinitions(void) {
     NSUInteger valid = 0;
     NSUInteger invalid = 0;
+    NSUInteger coinCount = 0;
+    NSUInteger phaseCount = 0;
     for (NSString *appearanceID in gMotionDefinitions.allKeys) {
         NSDictionary<NSString *, NSString *> *defs = gMotionDefinitions[appearanceID];
         for (NSString *detail in defs) {
             NSString *path = defs[detail];
-            NSData *data = [NSData dataWithContentsOfFile:path];
-            id json = data ? [NSJSONSerialization JSONObjectWithData:data options:NSJSONReadingAllowFragments error:nil] : nil;
-            if ([json isKindOfClass:NSDictionary.class]) {
+            NSDictionary *spec = MotionsParseSkillData(path);
+            if (spec) {
                 valid++;
+                NSArray *coins = spec[@"coins"];
+                coinCount += coins.count;
+                for (NSDictionary *coin in coins) phaseCount += [coin[@"phaseCount"] unsignedIntegerValue];
             } else {
                 invalid++;
                 MLog([NSString stringWithFormat:@"invalid motion definition %@ (%@)", path, detail]);
@@ -184,6 +217,7 @@ static NSUInteger MotionsValidateDefinitions(void) {
         }
     }
     if (invalid > 0) MLog([NSString stringWithFormat:@"%lu of %lu motion definition(s) could not be parsed", (unsigned long)invalid, (unsigned long)(valid + invalid)]);
+    if (valid > 0) MLog([NSString stringWithFormat:@"parsed %lu coin timeline(s) with %lu phase(s) from %lu motion definition(s)", (unsigned long)coinCount, (unsigned long)phaseCount, (unsigned long)valid]);
     return valid;
 }
 
