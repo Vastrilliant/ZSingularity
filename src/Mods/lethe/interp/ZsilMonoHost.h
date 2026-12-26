@@ -38,6 +38,7 @@ int zsil_mono_find_entries(void *assembly, ZsilMonoEntry **outEntries, int *outC
 void zsil_mono_free_entries(ZsilMonoEntry *entries);
 int zsil_mono_invoke_entry(void *assembly, const ZsilMonoEntry *entry);
 int zsil_mono_invoke_named(void *assembly, const char *namespaze, const char *typeName, const char *methodName);
+int zsil_mono_invoke_named_int(void *assembly, const char *namespaze, const char *typeName, const char *methodName, int32_t *outResult);
 int zsil_mono_has_type(void *assembly, const char *namespaze, const char *typeName);
 int zsil_mono_class_descends_from(void *assembly, const char *namespaze, const char *typeName, const char *baseName);
 void zsil_mono_shutdown(void);

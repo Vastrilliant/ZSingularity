@@ -1,0 +1,51 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <OutputType>Library</OutputType>
+    <AssemblyName>ZsilBootstrap</AssemblyName>
+    <RootNamespace>ZsilBootstrap</RootNamespace>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <DebugType>none</DebugType>
+    <NoWarn>CS0618</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="Bootstrap.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="Cpp2IL.Core">
+      <HintPath>$(ZsilManagedDir)\Cpp2IL.Core.dll</HintPath>
+    </Reference>
+    <Reference Include="LibCpp2IL">
+      <HintPath>$(ZsilManagedDir)\LibCpp2IL.dll</HintPath>
+    </Reference>
+    <Reference Include="Il2CppInterop.Generator">
+      <HintPath>$(ZsilManagedDir)\Il2CppInterop.Generator.dll</HintPath>
+    </Reference>
+    <Reference Include="Il2CppInterop.Common">
+      <HintPath>$(ZsilManagedDir)\Il2CppInterop.Common.dll</HintPath>
+    </Reference>
+    <Reference Include="AsmResolver">
+      <HintPath>$(ZsilManagedDir)\AsmResolver.dll</HintPath>
+    </Reference>
+    <Reference Include="AsmResolver.DotNet">
+      <HintPath>$(ZsilManagedDir)\AsmResolver.DotNet.dll</HintPath>
+    </Reference>
+    <Reference Include="AsmResolver.PE">
+      <HintPath>$(ZsilManagedDir)\AsmResolver.PE.dll</HintPath>
+    </Reference>
+    <Reference Include="AsmResolver.PE.File">
+      <HintPath>$(ZsilManagedDir)\AsmResolver.PE.File.dll</HintPath>
+    </Reference>
+    <Reference Include="AssetRipper.Primitives">
+      <HintPath>$(ZsilManagedDir)\AssetRipper.Primitives.dll</HintPath>
+    </Reference>
+  </ItemGroup>
+
+</Project>

@@ -1,6 +1,7 @@
 #import "LetheInterpLoader.h"
 #import "Lethe.dll.h"
 #import "Mods.h"
+#import "IL2CppIntrospection.h"
 #import "ZsilHostBridge.h"
 #import "ZsilJit.h"
 #import "ZsilMonoHost.h"
@@ -14,6 +15,7 @@
 #import <mach-o/getsect.h>
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static NSString * const kDllFolder = @"dlls";
@@ -32,6 +34,9 @@ static NSMutableArray<NSValue *> *gMonoAssemblies;
 static BOOL gStaticDllsLoaded;
 static BOOL gMonoStarted;
 static int gMonoState;
+static int gBootstrapState;
+static BOOL gManagedRuntimePreparing;
+static NSMutableArray<void (^)(BOOL)> *gManagedRuntimeWaiters;
 
 static NSString *LMStaticDir(void) {
     NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
@@ -366,6 +371,91 @@ static NSString *LMMD5HexOfFile(NSString *path) {
     return YES;
 }
 
++ (NSString *)gameBinaryPath {
+    return [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Frameworks/UnityFramework.framework/UnityFramework"];
+}
+
++ (NSString *)metadataPath {
+    return [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Data/Managed/Metadata/global-metadata.dat"];
+}
+
++ (NSString *)unityVersionString {
+    static NSString *version;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        void *appClass = [IL2CppBridge classNamed:"Application" inNamespace:"UnityEngine" assemblyContains:"CoreModule"];
+        const void *method = appClass ? [IL2CppBridge methodOnClass:appClass name:"get_unityVersion" argCount:0] : NULL;
+        void *result = method ? [IL2CppBridge invokeMethod:method onInstance:NULL args:NULL outException:NULL] : NULL;
+        NSString *text = result ? [IL2CppBridge nsStringFromIl2CppString:result] : nil;
+        version = text.length > 0 ? text : @"6000.3.0f1";
+    });
+    return version;
+}
+
++ (BOOL)runManagedBootstrap {
+    if (gBootstrapState != 0) return gBootstrapState > 0;
+    gBootstrapState = -1;
+    NSString *runtimeDir = [self runtimeDir];
+    NSString *bootstrapPath = [runtimeDir stringByAppendingPathComponent:@"ZsilBootstrap.dll"];
+    if (![NSFileManager.defaultManager fileExistsAtPath:bootstrapPath]) {
+        ZLog(@"[LetheInterp] ZsilBootstrap.dll is not in the managed runtime");
+        return NO;
+    }
+    NSString *interopDir = [runtimeDir.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"interop"];
+    NSString *gameBinary = [self gameBinaryPath];
+    NSString *metadata = [self metadataPath];
+    NSString *unityVersion = [self unityVersionString];
+    ZLog(@"[LetheInterp] managed bootstrap starting (Unity %@)", unityVersion);
+    setenv("ZSIL_GAME_BINARY", gameBinary.UTF8String, 1);
+    setenv("ZSIL_GLOBAL_METADATA", metadata.UTF8String, 1);
+    setenv("ZSIL_UNITY_VERSION", unityVersion.UTF8String, 1);
+    setenv("ZSIL_INTEROP_DIR", interopDir.UTF8String, 1);
+    void *bootstrap = zsil_mono_load_assembly(bootstrapPath.UTF8String);
+    if (!bootstrap) {
+        ZLog(@"[LetheInterp] could not load ZsilBootstrap: %s", zsil_mono_last_error());
+        return NO;
+    }
+    int32_t result = -1;
+    int status = zsil_mono_invoke_named_int(bootstrap, "ZsilBootstrap", "Bootstrap", "Run", &result);
+    if (status != ZSIL_MONO_OK) {
+        ZLog(@"[LetheInterp] managed bootstrap failed: status %d %s", status, zsil_mono_last_error());
+        return NO;
+    }
+    if (result != 0) {
+        ZLog(@"[LetheInterp] managed bootstrap returned %d", result);
+        return NO;
+    }
+    gBootstrapState = 1;
+    ZLog(@"[LetheInterp] managed bootstrap finished");
+    return YES;
+}
+
++ (void)prepareManagedRuntimeWithCompletion:(void (^)(BOOL ready))completion {
+    if (!completion) return;
+    if (!zsil_jit_is_acquired()) {
+        ZLog(@"[LetheInterp] JIT not acquired; managed runtime is paused");
+        completion(NO);
+        return;
+    }
+    if (gStaticDllsLoaded) {
+        completion(YES);
+        return;
+    }
+    if (!gManagedRuntimeWaiters) gManagedRuntimeWaiters = [NSMutableArray array];
+    [gManagedRuntimeWaiters addObject:[completion copy]];
+    if (gManagedRuntimePreparing) return;
+    gManagedRuntimePreparing = YES;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        BOOL ready = [self loadStaticDlls];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            gManagedRuntimePreparing = NO;
+            NSArray<void (^)(BOOL)> *waiters = [gManagedRuntimeWaiters copy];
+            [gManagedRuntimeWaiters removeAllObjects];
+            for (void (^waiter)(BOOL) in waiters) waiter(ready);
+        });
+    });
+}
+
 + (BOOL)loadStaticDlls {
     if (gStaticDllsLoaded) return YES;
     if (!zsil_jit_is_acquired()) {
@@ -377,6 +467,7 @@ static NSString *LMMD5HexOfFile(NSString *path) {
     NSArray<NSString *> *paths = [self staticDllPaths];
     if ([self startMonoIfAvailable]) {
         gMonoAssemblies = [NSMutableArray array];
+        [self runManagedBootstrap];
         for (NSString *path in paths) {
             void *assembly = zsil_mono_load_assembly(path.UTF8String);
             if (!assembly) {

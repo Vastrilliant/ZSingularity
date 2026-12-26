@@ -1,0 +1,186 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Runtime.Loader;
+using System.Text;
+using AsmResolver.DotNet;
+using AssetRipper.Primitives;
+using Cpp2IL.Core;
+using Cpp2IL.Core.Api;
+using Cpp2IL.Core.OutputFormats;
+using Cpp2IL.Core.ProcessingLayers;
+using Il2CppInterop.Generator;
+using Il2CppInterop.Generator.Runners;
+
+namespace ZsilBootstrap
+{
+    public static class Bootstrap
+    {
+        private const string MarkerName = ".zsil-interop";
+        private const string DummyFolderName = ".dummy";
+        private static bool s_formatRegistered;
+
+        public static int Run()
+        {
+            string gameBinary = Environment.GetEnvironmentVariable("ZSIL_GAME_BINARY");
+            string metadata = Environment.GetEnvironmentVariable("ZSIL_GLOBAL_METADATA");
+            string unityVersion = Environment.GetEnvironmentVariable("ZSIL_UNITY_VERSION");
+            string interopDir = Environment.GetEnvironmentVariable("ZSIL_INTEROP_DIR");
+            Console.WriteLine("[ZsilBootstrap] binary=" + (gameBinary ?? ""));
+            Console.WriteLine("[ZsilBootstrap] metadata=" + (metadata ?? ""));
+            Console.WriteLine("[ZsilBootstrap] unity=" + (unityVersion ?? ""));
+            Console.WriteLine("[ZsilBootstrap] interop=" + (interopDir ?? ""));
+            try
+            {
+                bool generated = EnsureInterop(gameBinary, metadata, unityVersion, interopDir);
+                InstallResolver(interopDir);
+                Console.WriteLine("[ZsilBootstrap] interop " + (generated ? "generated" : "reused"));
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("[ZsilBootstrap] failed: " + ex);
+                return 1;
+            }
+        }
+
+        public static string ComputeMarker(string gameBinary, string metadata, string unityVersion)
+        {
+            long binarySize = File.Exists(gameBinary) ? new FileInfo(gameBinary).Length : -1;
+            long metadataSize = File.Exists(metadata) ? new FileInfo(metadata).Length : -1;
+            return (unityVersion ?? "") + "|" + binarySize + "|" + metadataSize + "|v1";
+        }
+
+        public static bool EnsureInterop(string gameBinary, string metadata, string unityVersion, string interopDir)
+        {
+            if (string.IsNullOrEmpty(interopDir)) throw new ArgumentException("interop directory is required");
+            string markerPath = Path.Combine(interopDir, MarkerName);
+            string marker = ComputeMarker(gameBinary, metadata, unityVersion);
+            if (File.Exists(markerPath) && File.ReadAllText(markerPath) == marker &&
+                Directory.Exists(interopDir) && Directory.EnumerateFiles(interopDir, "*.dll").Any())
+            {
+                return false;
+            }
+            Directory.CreateDirectory(interopDir);
+            foreach (string old in Directory.EnumerateFiles(interopDir, "*.dll")) File.Delete(old);
+            if (File.Exists(markerPath)) File.Delete(markerPath);
+            GenerateInterop(gameBinary, metadata, unityVersion, interopDir);
+            File.WriteAllText(markerPath, marker);
+            return true;
+        }
+
+        public static void GenerateInterop(string gameBinary, string metadata, string unityVersion, string interopDir)
+        {
+            if (string.IsNullOrEmpty(gameBinary) || !File.Exists(gameBinary)) throw new FileNotFoundException("game binary not found", gameBinary);
+            if (string.IsNullOrEmpty(metadata) || !File.Exists(metadata)) throw new FileNotFoundException("global-metadata.dat not found", metadata);
+            if (string.IsNullOrEmpty(unityVersion)) throw new ArgumentException("Unity version is required");
+            UnityVersion version = UnityVersion.Parse(unityVersion);
+
+            if (!s_formatRegistered)
+            {
+                Cpp2IlApi.Init();
+                s_formatRegistered = true;
+            }
+            Console.WriteLine("[ZsilBootstrap] running Cpp2IL for Unity " + unityVersion);
+            Cpp2IlApi.InitializeLibCpp2Il(gameBinary, metadata, version, false);
+            var layers = new List<Cpp2IlProcessingLayer> { new AttributeInjectorProcessingLayer() };
+            foreach (var layer in layers) layer.PreProcess(Cpp2IlApi.CurrentAppContext, layers);
+            foreach (var layer in layers) layer.Process(Cpp2IlApi.CurrentAppContext);
+            var format = new AsmResolverDllOutputFormatDefault();
+            List<AssemblyDefinition> dummyAssemblies = format.BuildAssemblies(Cpp2IlApi.CurrentAppContext);
+            Console.WriteLine("[ZsilBootstrap] Cpp2IL produced " + dummyAssemblies.Count + " dummy assemblies");
+
+            string dummyDir = Path.Combine(interopDir, DummyFolderName);
+            if (Directory.Exists(dummyDir)) Directory.Delete(dummyDir, true);
+            Directory.CreateDirectory(dummyDir);
+            foreach (var assembly in dummyAssemblies)
+            {
+                string file = Path.Combine(dummyDir, assembly.Name + ".dll");
+                assembly.Write(file);
+            }
+            Cpp2IlApi.ResetInternalState();
+
+            var source = new List<AssemblyDefinition>();
+            foreach (string file in Directory.GetFiles(dummyDir, "*.dll"))
+            {
+                source.Add(AssemblyDefinition.FromFile(file, createRuntimeContext: false));
+            }
+            var mscorlibVersion = new Version(4, 0, 0, 0);
+            foreach (var assembly in source)
+            {
+                if (string.Equals(assembly.Name.ToString(), "mscorlib", StringComparison.OrdinalIgnoreCase))
+                {
+                    assembly.Version = mscorlibVersion;
+                }
+                foreach (var module in assembly.Modules)
+                {
+                    foreach (var reference in module.AssemblyReferences)
+                    {
+                        if (string.Equals(reference.Name.ToString(), "mscorlib", StringComparison.OrdinalIgnoreCase))
+                        {
+                            reference.Version = mscorlibVersion;
+                        }
+                    }
+                }
+            }
+            var context = new RuntimeContext(DotNetRuntimeInfo.NetCoreApp(9, 0), new EmptyAssemblyResolver());
+            foreach (var assembly in source) context.AddAssembly(assembly);
+
+            var options = new GeneratorOptions
+            {
+                Source = source,
+                OutputDir = interopDir,
+                UnityBaseLibsDir = null,
+                GameAssemblyPath = null,
+                Parallel = true,
+            };
+            Console.WriteLine("[ZsilBootstrap] generating interop for " + source.Count + " assemblies");
+            var generator = Il2CppInteropGenerator.Create(options);
+            InteropAssemblyGenerator.AddInteropAssemblyGenerator(generator);
+            generator.Run();
+            Console.WriteLine("[ZsilBootstrap] generated " + Directory.EnumerateFiles(interopDir, "*.dll").Count() + " interop assemblies");
+            try
+            {
+                Directory.Delete(dummyDir, true);
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        private sealed class EmptyAssemblyResolver : IAssemblyResolver
+        {
+            public ResolutionStatus Resolve(AssemblyDescriptor assembly, ModuleDefinition originModule, out AssemblyDefinition result)
+            {
+                result = null;
+                return ResolutionStatus.AssemblyNotFound;
+            }
+        }
+
+        public static int InstallResolver(string interopDir)
+        {
+            if (string.IsNullOrEmpty(interopDir) || !Directory.Exists(interopDir)) return 0;
+            int added = 0;
+            AssemblyLoadContext.Default.Resolving += (context, name) =>
+            {
+                string candidate = Path.Combine(interopDir, name.Name + ".dll");
+                if (File.Exists(candidate)) return context.LoadFromAssemblyPath(candidate);
+                return null;
+            };
+            foreach (string file in Directory.EnumerateFiles(interopDir, "*.dll"))
+            {
+                try
+                {
+                    AssemblyLoadContext.Default.LoadFromAssemblyPath(file);
+                    added++;
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine("[ZsilBootstrap] could not load " + Path.GetFileName(file) + ": " + ex.Message);
+                }
+            }
+            return added;
+        }
+    }
+}

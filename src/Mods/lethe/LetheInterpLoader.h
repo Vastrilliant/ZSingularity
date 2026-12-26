@@ -19,6 +19,7 @@ typedef void (^ZSLetheDllUpdateCompletion)(NSArray<NSDictionary *> * _Nullable u
 + (void)startJitIfNeeded;
 + (NSString *)jitLastError;
 + (BOOL)loadStaticDlls;
++ (void)prepareManagedRuntimeWithCompletion:(void (^)(BOOL ready))completion;
 + (BOOL)staticAssemblyNamed:(NSString *)name;
 + (void)checkForDllUpdatesWithCompletion:(ZSLetheDllUpdateCompletion)completion;
 + (void)installDllUpdatesWithCompletion:(void (^)(BOOL success, NSString *message))completion;

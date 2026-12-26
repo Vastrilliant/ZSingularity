@@ -271,7 +271,7 @@ static void set_exception_error(MonoObject *exc) {
     if (utf8) mono_free(utf8);
 }
 
-static int invoke_method(MonoClass *klass, const char *methodName, const char *typeLabel) {
+static int invoke_method(MonoClass *klass, const char *methodName, const char *typeLabel, int32_t *outResult) {
     gError[0] = 0;
     if (!klass) {
         mono_set_error("type %s not found", typeLabel ? typeLabel : "?");
@@ -302,10 +302,20 @@ static int invoke_method(MonoClass *klass, const char *methodName, const char *t
         }
     }
     MonoObject *exc = NULL;
-    mono_runtime_invoke(method, instance, NULL, &exc);
+    MonoObject *result = mono_runtime_invoke(method, instance, NULL, &exc);
     if (exc) {
         set_exception_error(exc);
         return ZSIL_MONO_ERR_THROWN;
+    }
+    if (outResult) {
+        int32_t value = 0;
+        MonoMethodSignature *sig = mono_method_signature(method);
+        MonoType *retType = sig ? mono_signature_get_return_type(sig) : NULL;
+        if (result && retType && mono_type_get_type(retType) == MONO_TYPE_I4) {
+            void *data = mono_object_unbox(result);
+            if (data) memcpy(&value, data, sizeof(value));
+        }
+        *outResult = value;
     }
     return ZSIL_MONO_OK;
 }
@@ -320,10 +330,10 @@ int zsil_mono_invoke_entry(void *assembly, const ZsilMonoEntry *entry) {
     MonoClass *klass = find_class(image, entry->namespaze, entry->typeName);
     char label[512];
     snprintf(label, sizeof(label), "%s.%s", entry->typeName, entry->methodName);
-    return invoke_method(klass, entry->methodName, label);
+    return invoke_method(klass, entry->methodName, label, NULL);
 }
 
-int zsil_mono_invoke_named(void *assembly, const char *namespaze, const char *typeName, const char *methodName) {
+int zsil_mono_invoke_named_int(void *assembly, const char *namespaze, const char *typeName, const char *methodName, int32_t *outResult) {
     if (!assembly || !typeName || !methodName) return ZSIL_MONO_ERR_ARG;
     if (!gStarted) {
         mono_set_error("mono runtime is not started");
@@ -334,5 +344,9 @@ int zsil_mono_invoke_named(void *assembly, const char *namespaze, const char *ty
     char label[512];
     if (namespaze && namespaze[0]) snprintf(label, sizeof(label), "%s.%s", namespaze, typeName);
     else snprintf(label, sizeof(label), "%s", typeName);
-    return invoke_method(klass, methodName, label);
+    return invoke_method(klass, methodName, label, outResult);
+}
+
+int zsil_mono_invoke_named(void *assembly, const char *namespaze, const char *typeName, const char *methodName) {
+    return zsil_mono_invoke_named_int(assembly, namespaze, typeName, methodName, NULL);
 }

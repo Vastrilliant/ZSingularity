@@ -145,7 +145,7 @@ jobs:
           MONO_PACKAGE="microsoft.netcore.app.runtime.mono.ios-arm64"
           MONO_SHA256="715c6e4c262d71effd3e2c7d5d673833274a7191bf80f89bad33700af79c167d"
 
-          if [[ ! -f mono/.ref ]] || [[ "$(cat mono/.ref)" != "$MONO_VERSION" ]] || [[ ! -f mono/lethe-runtime.zip ]]; then
+          if [[ ! -f mono/.ref ]] || [[ "$(cat mono/.ref)" != "$MONO_VERSION" ]] || [[ ! -f mono/bcl/System.Private.CoreLib.dll ]]; then
             rm -rf mono mono-src mono.nupkg
             mkdir -p mono
             curl -fsSL --retry 3 --retry-all-errors \
@@ -182,6 +182,7 @@ jobs:
             fetch_dlls "$BEPINEX_FEED" il2cppinterop.runtime 1.6.0-ci.1191 lib/net6.0
             fetch_dlls "$BEPINEX_FEED" il2cppinterop.common 1.6.0-ci.1191 lib/netstandard2.0
             fetch_dlls "$BEPINEX_FEED" il2cppinterop.harmonysupport 1.6.0-ci.1191 lib/net6.0
+            fetch_dlls "$BEPINEX_FEED" il2cppinterop.generator 1.6.0-ci.1191 lib/netstandard2.1
             fetch_dlls "$NUGET_FEED" monomod.runtimedetour 22.7.31.1 lib/netstandard2.0
             fetch_dlls "$NUGET_FEED" monomod.utils 22.7.31.1 lib/netstandard2.0
             fetch_dlls "$NUGET_FEED" monomod.backports 1.1.2 lib/net6.0
@@ -195,12 +196,39 @@ jobs:
             fetch_dlls "$NUGET_FEED" microsoft.extensions.dependencyinjection.abstractions 6.0.0 lib/netstandard2.0
             fetch_dlls "$NUGET_FEED" microsoft.extensions.options 6.0.0 lib/netstandard2.0
             fetch_dlls "$NUGET_FEED" microsoft.extensions.primitives 6.0.0 lib/netstandard2.0
-            (cd mono/bcl && zip -q -r ../lethe-runtime.zip .)
-            rm -rf mono-src mono.nupkg mono/bcl
+            rm -rf mono-src mono.nupkg
             printf '%s\n' "$MONO_VERSION" > mono/.ref
           fi
 
-          ls -l mono/libmonosgen-2.0.a mono/lethe-runtime.zip
+          ls -l mono/libmonosgen-2.0.a mono/bcl/System.Private.CoreLib.dll
+      - name: Build managed bootstrap
+        run: |
+          set -euo pipefail
+          if [[ ! -x "$HOME/.dotnet/dotnet" ]]; then
+            curl -fsSL https://dot.net/v1/dotnet-install.sh -o dotnet-install.sh
+            bash dotnet-install.sh --channel 10.0 --install-dir "$HOME/.dotnet" --no-path
+            rm -f dotnet-install.sh
+          fi
+          export PATH="$HOME/.dotnet:$PATH"
+          export DOTNET_CLI_TELEMETRY_OPTOUT=1
+          export DOTNET_NOLOGO=1
+
+          if [[ ! -d Cpp2IL/.git ]]; then
+            git clone --filter=blob:none --no-checkout https://github.com/SamboyCoding/Cpp2IL.git Cpp2IL
+          fi
+          git -C Cpp2IL checkout 5dceb929917288f7a956618968da4a9a95e9978f
+          dotnet build Cpp2IL/Cpp2IL.Core/Cpp2IL.Core.csproj -c Release -f net9.0 \
+            -p:GeneratePackageOnBuild=false -p:CopyLocalLockFileAssemblies=true -o mono/cpp2il
+          cp mono/cpp2il/*.dll mono/bcl/
+
+          dotnet build src/Mods/lethe/managed/ZsilBootstrap/ZsilBootstrap.csproj -c Release \
+            "-p:ZsilManagedDir=$PWD/mono/bcl" -o mono/bootstrap
+          cp mono/bootstrap/ZsilBootstrap.dll mono/bcl/ZsilBootstrap.dll
+
+          rm -f mono/lethe-runtime.zip
+          (cd mono/bcl && zip -q -r ../lethe-runtime.zip .)
+          ls -l mono/lethe-runtime.zip
+
 
 
       - name: Compile tweak dylib
