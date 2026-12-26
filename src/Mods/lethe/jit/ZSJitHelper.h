@@ -15,6 +15,7 @@ extern NSNotificationName const ZSJitPairingDidChangeNotification;
 + (void)clearPairing;
 + (BOOL)pairingInProgress;
 + (nullable NSString *)pairingPin;
++ (BOOL)loopbackVPNPresentWithDetail:(NSString * _Nullable * _Nullable)outDetail;
 + (void)beginPairingWithCompletion:(void (^)(BOOL success, NSString *message))completion;
 + (void)cancelPairing;
 + (void)enableJitWithCompletion:(void (^)(BOOL success, NSString *message))completion;

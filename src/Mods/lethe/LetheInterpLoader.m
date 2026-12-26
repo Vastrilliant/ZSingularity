@@ -40,6 +40,7 @@ static int gBootstrapResult;
 static void *gBootstrapAssembly;
 static BOOL gManagedRuntimePreparing;
 static NSMutableArray<void (^)(BOOL)> *gManagedRuntimeWaiters;
+static NSString *gLastJitMessage;
 
 static NSString *LMStaticDir(void) {
     NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
@@ -118,16 +119,32 @@ static NSString *LMMD5HexOfFile(NSString *path) {
         ZLog(@"[LetheInterp] JIT not acquired: %s", zsil_jit_last_error());
         return NO;
     }
+    gLastJitMessage = nil;
     ZLog(@"[LetheInterp] JIT acquired");
     [NSNotificationCenter.defaultCenter postNotificationName:ZSJitDidChangeNotification object:nil];
     return YES;
 }
 
 + (void)enableJitThroughHelperWithCompletion:(void (^)(BOOL))completion {
-    [ZSJitHelper enableJitWithCompletion:^(BOOL success, NSString *message) {
-        if (!success) ZLog(@"[LetheInterp] JIT helper failed: %@", message ?: @"unknown error");
-        completion([self acquireJit]);
-    }];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSString *detail = nil;
+        BOOL vpn = [ZSJitHelper loopbackVPNPresentWithDetail:&detail];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!vpn) {
+                NSString *message = [NSString stringWithFormat:@"LocalDevVPN is not connected (%@). Connect LocalDevVPN and try again.", detail ?: @"10.7.0.1 is unreachable"];
+                gLastJitMessage = message;
+                ZLog(@"[LetheInterp] %@", message);
+                [NSNotificationCenter.defaultCenter postNotificationName:ZSJitPairingDidChangeNotification object:nil];
+                completion(NO);
+                return;
+            }
+            gLastJitMessage = nil;
+            [ZSJitHelper enableJitWithCompletion:^(BOOL success, NSString *message) {
+                if (!success) ZLog(@"[LetheInterp] JIT helper failed: %@", message ?: @"unknown error");
+                completion([self acquireJit]);
+            }];
+        });
+    });
 }
 
 + (void)acquireJitWithCompletion:(void (^)(BOOL))completion {
@@ -173,6 +190,7 @@ static NSString *LMMD5HexOfFile(NSString *path) {
 }
 
 + (NSString *)jitLastError {
+    if (gLastJitMessage.length > 0) return gLastJitMessage;
     const char *error = zsil_jit_last_error();
     return (error && error[0]) ? [NSString stringWithUTF8String:error] : @"";
 }

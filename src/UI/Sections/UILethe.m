@@ -247,7 +247,24 @@ static const CGFloat kZSLetheDeleteGap = 8;
         self.jitLabel.text = [NSString stringWithFormat:@"JIT: not enabled (%@)", error];
     } else {
         self.jitLabel.text = @"JIT: not enabled. Nothing runs until JIT is acquired.";
+        [self refreshVpnHint];
     }
+}
+
+- (void)refreshVpnHint {
+    if ([LetheInterpLoader jitAcquired] || [ZSJitHelper pairingInProgress] || [LetheInterpLoader jitLastError].length > 0) return;
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSString *detail = nil;
+        BOOL vpn = [ZSJitHelper loopbackVPNPresentWithDetail:&detail];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            ZSLetheModsView *strongSelf = weakSelf;
+            if (!strongSelf || [LetheInterpLoader jitAcquired] || [ZSJitHelper pairingInProgress]) return;
+            if (!vpn) {
+                strongSelf.jitLabel.text = [NSString stringWithFormat:@"JIT: not enabled — LocalDevVPN is not connected (%@). Connect LocalDevVPN before enabling JIT.", detail ?: @"10.7.0.1 is unreachable"];
+            }
+        });
+    });
 }
 
 - (void)enableJitTapped {

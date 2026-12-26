@@ -7,11 +7,18 @@
 #import <UIKit/UIKit.h>
 #import <arpa/inet.h>
 #import <dlfcn.h>
+#import <errno.h>
+#import <fcntl.h>
+#import <ifaddrs.h>
 #import <mach-o/dyld.h>
 #import <mach-o/getsect.h>
+#import <netinet/in.h>
 #import <objc/message.h>
+#import <poll.h>
 #import <stdint.h>
 #import <string.h>
+#import <sys/socket.h>
+#import <sys/time.h>
 #import <unistd.h>
 
 #include <dns_sd.h>
@@ -64,6 +71,53 @@ static NSString *gPairingPin;
 static UIBackgroundTaskIdentifier gPairingBackgroundTask;
 static BOOL gHasPairingBackgroundTask;
 static BOOL gPairingKeepAliveStarted;
+static NSString *gPairingFailureReason;
+
+static NSString * const kLocalDevVPNAddress = @"10.7.0.1";
+static const uint16_t kLocalDevVPNPort = 62078;
+
+static NSString *ZSJitInterfaceNameForAddress(struct in_addr address) {
+    struct ifaddrs *list = NULL;
+    if (getifaddrs(&list) != 0 || !list) return nil;
+    NSString *name = nil;
+    for (struct ifaddrs *cur = list; cur; cur = cur->ifa_next) {
+        if (!cur->ifa_addr || cur->ifa_addr->sa_family != AF_INET) continue;
+        struct sockaddr_in *sin = (struct sockaddr_in *)cur->ifa_addr;
+        if (sin->sin_addr.s_addr == address.s_addr) {
+            name = [NSString stringWithUTF8String:cur->ifa_name];
+            break;
+        }
+    }
+    freeifaddrs(list);
+    return name;
+}
+
+static BOOL ZSJitRouteToTarget(NSString **outInterface, NSString **outAddress) {
+    struct sockaddr_in target;
+    memset(&target, 0, sizeof(target));
+    target.sin_len = sizeof(target);
+    target.sin_family = AF_INET;
+    target.sin_port = htons(kLocalDevVPNPort);
+    if (inet_pton(AF_INET, kLocalDevVPNAddress.UTF8String, &target.sin_addr) != 1) return NO;
+    int fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (fd < 0) return NO;
+    BOOL ok = NO;
+    if (connect(fd, (struct sockaddr *)&target, sizeof(target)) == 0) {
+        struct sockaddr_in local;
+        socklen_t len = sizeof(local);
+        memset(&local, 0, sizeof(local));
+        if (getsockname(fd, (struct sockaddr *)&local, &len) == 0) {
+            char text[INET_ADDRSTRLEN] = {0};
+            if (inet_ntop(AF_INET, &local.sin_addr, text, sizeof(text))) {
+                if (outInterface) *outInterface = ZSJitInterfaceNameForAddress(local.sin_addr) ?: @"?";
+                if (outAddress) *outAddress = [NSString stringWithUTF8String:text];
+                ok = YES;
+            }
+        }
+    }
+    close(fd);
+    return ok;
+}
 
 static void ZSJitDNSServiceRegisterReply(DNSServiceRef sdRef, DNSServiceFlags flags, DNSServiceErrorType errorCode,
                                           const char *name, const char *regtype, const char *domain, void *context) {
@@ -268,6 +322,71 @@ static void ZSJitPinCallback(const char *pin, void *context) {
     return gPairingPin;
 }
 
++ (BOOL)loopbackVPNPresentWithDetail:(NSString * _Nullable * _Nullable)outDetail {
+    if (outDetail) *outDetail = nil;
+    NSString *iface = nil;
+    NSString *address = nil;
+    if (!ZSJitRouteToTarget(&iface, &address)) {
+        if (outDetail) *outDetail = @"no route to 10.7.0.1";
+        return NO;
+    }
+    BOOL isVPN = [iface hasPrefix:@"utun"] || [iface hasPrefix:@"ipsec"] || [iface hasPrefix:@"ppp"];
+    BOOL isLocalDevVPN = isVPN && [address hasPrefix:@"10.7."];
+    if (!isVPN) {
+        if (outDetail) *outDetail = [NSString stringWithFormat:@"routed via %@ %@, not a VPN", iface, address];
+        return NO;
+    }
+    if (!isLocalDevVPN) {
+        if (outDetail) *outDetail = [NSString stringWithFormat:@"routed via %@ %@, another VPN, not LocalDevVPN", iface, address];
+        return NO;
+    }
+    struct sockaddr_in target;
+    memset(&target, 0, sizeof(target));
+    target.sin_len = sizeof(target);
+    target.sin_family = AF_INET;
+    target.sin_port = htons(kLocalDevVPNPort);
+    inet_pton(AF_INET, kLocalDevVPNAddress.UTF8String, &target.sin_addr);
+    int fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (fd < 0) {
+        if (outDetail) *outDetail = @"could not open a socket";
+        return NO;
+    }
+    int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+    int flags = fcntl(fd, F_GETFL, 0);
+    fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    int rc = connect(fd, (struct sockaddr *)&target, sizeof(target));
+    BOOL connected = rc == 0;
+    NSString *failure = nil;
+    if (!connected && errno == EINPROGRESS) {
+        struct pollfd pfd;
+        pfd.fd = fd;
+        pfd.events = POLLOUT;
+        pfd.revents = 0;
+        int ready = poll(&pfd, 1, 400);
+        if (ready > 0) {
+            int err = 0;
+            socklen_t len = sizeof(err);
+            getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len);
+            connected = err == 0;
+            if (!connected) failure = [NSString stringWithFormat:@"connect failed via %@: %s", iface, strerror(err)];
+        } else if (ready == 0) {
+            failure = [NSString stringWithFormat:@"timed out connecting to %@ via %@ %@", kLocalDevVPNAddress, iface, address];
+        } else {
+            failure = [NSString stringWithFormat:@"connect failed via %@: %s", iface, strerror(errno)];
+        }
+    } else if (!connected) {
+        failure = [NSString stringWithFormat:@"connect failed via %@: %s", iface, strerror(errno)];
+    }
+    close(fd);
+    if (connected) {
+        if (outDetail) *outDetail = [NSString stringWithFormat:@"connected via %@ %@", iface, address];
+        return YES;
+    }
+    if (outDetail) *outDetail = failure ?: @"LocalDevVPN did not answer";
+    return NO;
+}
+
 + (NSData *)jitScriptData {
     Dl_info info;
     unsigned long size = 0;
@@ -402,6 +521,11 @@ static void ZSJitPinCallback(const char *pin, void *context) {
                                                    ZSJitDNSServiceRegisterReply, NULL);
     gTXTRecordDeallocate(&txt);
     if (err != 0 || !ref) {
+        if (err == kDNSServiceErr_PolicyDenied) {
+            gPairingFailureReason = @"Local Network access is denied. Allow Local Network for this app in Settings > Privacy & Security > Local Network, then try again.";
+        } else {
+            gPairingFailureReason = [NSString stringWithFormat:@"Bonjour registration failed (error %d). Check Local Network permission and Wi-Fi.", (int)err];
+        }
         ZLog(@"[ZSJitHelper] DNSServiceRegister failed: %d", (int)err);
         return NO;
     }
@@ -428,6 +552,7 @@ static void ZSJitPinCallback(const char *pin, void *context) {
     }
     gPairingActive = YES;
     gPairingPin = nil;
+    gPairingFailureReason = nil;
     char *error = NULL;
     MadeiraRPPairing *session = gRPPairingNew("ZSingularity", &error);
     if (!session) {
@@ -442,7 +567,7 @@ static void ZSJitPinCallback(const char *pin, void *context) {
         if (gRPPairingFree) gRPPairingFree(session);
         gPairingSession = NULL;
         gPairingActive = NO;
-        completion(NO, @"Could not announce this device for pairing.");
+        completion(NO, gPairingFailureReason ?: @"Could not announce this device for pairing.");
         return;
     }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(300 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
