@@ -387,6 +387,12 @@ static void ZSJitPinCallback(const char *pin, void *context) {
         completion(NO, @"Could not announce this device for pairing.");
         return;
     }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(300 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (gPairingActive && gPairingSession == session) {
+            ZLog(@"[ZSJitHelper] pairing timed out");
+            [self cancelPairing];
+        }
+    });
     ZLog(@"[ZSJitHelper] pairing started; open Settings > Privacy & Security > Developer Mode and pair with ZSingularity");
     [NSNotificationCenter.defaultCenter postNotificationName:ZSJitPairingDidChangeNotification object:nil];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
