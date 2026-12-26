@@ -14,6 +14,7 @@ static NSString * const kMTCustomScriptsName = @"MTCustomScripts";
 
 static ZsilVm *gVm;
 static NSMutableArray<NSValue *> *gAssemblies;
+static BOOL gStaticDllsLoaded;
 
 @implementation LetheInterpLoader
 
@@ -168,6 +169,44 @@ static NSMutableArray<NSValue *> *gAssemblies;
     return paths;
 }
 
++ (void)prepareLethePaths {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *support = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject;
+    if (!support) return;
+    NSString *link = [support stringByAppendingPathComponent:@"Lethe"];
+    if ([fm fileExistsAtPath:link]) return;
+    [fm createSymbolicLinkAtPath:link withDestinationPath:[support stringByAppendingPathComponent:@"ZSLethe"] error:nil];
+}
+
++ (BOOL)loadStaticDlls {
+    if (gStaticDllsLoaded) return YES;
+    gStaticDllsLoaded = YES;
+    [self prepareLethePaths];
+    ZsilVm *vm = [self sharedVm];
+    if (!vm) {
+        ZLog(@"[LetheInterp] could not create VM");
+        return NO;
+    }
+    for (NSString *path in [self staticDllPaths]) {
+        ZsilAssembly *assembly = NULL;
+        ZsilStatus status = zsil_vm_load_assembly(vm, path.UTF8String, &assembly);
+        if (status != ZSIL_OK || !assembly) {
+            ZLog(@"[LetheInterp] static %@: load failed %d %s", path.lastPathComponent, (int)status, vm->error);
+            continue;
+        }
+        const char *name = zsil_assembly_name(assembly);
+        [gAssemblies addObject:[NSValue valueWithPointer:assembly]];
+        ZLog(@"[LetheInterp] loaded static %s (%@)", name ? name : "?", path.lastPathComponent);
+    }
+    return YES;
+}
+
++ (BOOL)staticAssemblyNamed:(NSString *)name {
+    if (name.length == 0) return NO;
+    [self loadStaticDlls];
+    return [self hasLoadedAssemblyNamed:name.UTF8String];
+}
+
 + (void)startDllLoading {
     dispatch_async(dispatch_get_main_queue(), ^{
         if (![self dllModsEnabled]) {
@@ -179,17 +218,7 @@ static NSMutableArray<NSValue *> *gAssemblies;
             ZLog(@"[LetheInterp] could not create VM");
             return;
         }
-        for (NSString *path in [self staticDllPaths]) {
-            ZsilAssembly *assembly = NULL;
-            ZsilStatus status = zsil_vm_load_assembly(vm, path.UTF8String, &assembly);
-            if (status != ZSIL_OK || !assembly) {
-                ZLog(@"[LetheInterp] static %@: load failed %d %s", path.lastPathComponent, (int)status, vm->error);
-                continue;
-            }
-            const char *name = zsil_assembly_name(assembly);
-            [gAssemblies addObject:[NSValue valueWithPointer:assembly]];
-            ZLog(@"[LetheInterp] loaded static %s (%@)", name ? name : "?", path.lastPathComponent);
-        }
+        [self loadStaticDlls];
         for (NSDictionary *mod in [LetheMods mods]) {
             if (![mod[@"enabled"] boolValue]) continue;
             for (NSString *path in [self dllPathsInMod:mod]) {

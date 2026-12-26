@@ -1111,14 +1111,31 @@ static void LMChanged(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         zs_on_unity_ready(^{
-            LMHookStaticData();
-            zs_lethe_scripts_install();
-            zs_motions_install();
+            BOOL hasStaticLethe = [LetheInterpLoader staticAssemblyNamed:@"Merged"];
+            BOOL hasStaticScripts = [LetheInterpLoader staticAssemblyNamed:@"ModularSkillScripts"];
+            BOOL hasStaticMotions = [LetheInterpLoader staticAssemblyNamed:@"motions"];
+            if (hasStaticLethe) {
+                ZLog(@"[Lethe] static Lethe.dll loaded; native Lethe content hooks disabled");
+            } else {
+                LMHookStaticData();
+            }
+            if (hasStaticScripts) {
+                ZLog(@"[Lethe] static ModularSkillScripts.dll loaded; native ModularSkillScripts port disabled");
+            } else {
+                zs_lethe_scripts_install();
+            }
+            if (hasStaticMotions) {
+                ZLog(@"[Lethe] static motions.dll loaded; native motions port disabled");
+            } else {
+                zs_motions_install();
+            }
             [LetheInterpLoader startDllLoading];
-            dispatch_async(dispatch_get_main_queue(), ^{
-                LMStartTextWatch();
-                LMInstallSpriteHooks();
-            });
+            if (!hasStaticLethe) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    LMStartTextWatch();
+                    LMInstallSpriteHooks();
+                });
+            }
         });
     });
 }

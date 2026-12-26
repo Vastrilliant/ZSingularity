@@ -8,6 +8,8 @@ NS_ASSUME_NONNULL_BEGIN
 + (void)setDllModsEnabled:(BOOL)enabled;
 + (BOOL)mTCustomScriptsEnabled;
 + (void)setMTCustomScriptsEnabled:(BOOL)enabled;
++ (BOOL)loadStaticDlls;
++ (BOOL)staticAssemblyNamed:(NSString *)name;
 + (void)startDllLoading;
 
 @end

@@ -645,6 +645,24 @@ static void hs_plugin_log(int level, const char *message) {
     ZLog(@"[LetheInterp] %s", message ? message : "");
 }
 
+static NSString *gLastBepInExPath;
+
+static const char *hs_bepinex_path(const char *property) {
+    if (!property) return NULL;
+    NSString *support = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject;
+    if (!support) support = NSTemporaryDirectory();
+    NSString *value = nil;
+    if (strcmp(property, "PluginPath") == 0) value = support;
+    else if (strcmp(property, "ConfigPath") == 0) value = [support stringByAppendingPathComponent:@"ZSLethe/Config"];
+    else if (strcmp(property, "CachePath") == 0) value = [support stringByAppendingPathComponent:@"ZSLethe/Cache"];
+    else if (strcmp(property, "GameRootPath") == 0) value = NSBundle.mainBundle.bundlePath;
+    else if (strcmp(property, "ProcessPath") == 0) value = NSBundle.mainBundle.executablePath;
+    else if (strcmp(property, "ManagedPath") == 0) value = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Data/Managed"];
+    else if (strcmp(property, "BepInExRootPath") == 0) value = support;
+    gLastBepInExPath = value;
+    return value ? value.UTF8String : NULL;
+}
+
 static ZsilStatus hs_find_method(void *user, void *classHandle, const char *name, int paramCount, void **outHandle) {
     (void)user;
     if (!classHandle || !name || !outHandle) return ZSIL_ERR_ARG;
@@ -728,6 +746,7 @@ BOOL ZsilInstallIl2CppHost(ZsilVm *vm) {
     vm->host = host;
     vm->hasHost = 1;
     zsil_shims_set_logger(hs_plugin_log);
+    zsil_shims_set_path_resolver(hs_bepinex_path);
     ZLog(@"[LetheInterp] IL2CPP host installed");
     return YES;
 }

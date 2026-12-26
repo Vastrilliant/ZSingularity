@@ -902,9 +902,9 @@ static void zsbp_find_hooks(ZSBPBuf b, ZSBPResult *r) {
         zsbp_resolve_named(addresses);
 
         int pendingCount = zsil_pending_hook_count();
-        if (pendingCount > 128) pendingCount = 128;
+        if (pendingCount > 256) pendingCount = 256;
         if (pendingCount > 0) ZLog(@"[BinaryPatcher] pending Harmony hooks: %d", pendingCount);
-        ZsilPendingHook pending[128];
+        ZsilPendingHook pending[256];
         memset(pending, 0, sizeof(pending));
         for (int pi = 0; pi < pendingCount; pi++) {
             if (zsil_pending_hook_at(pi, &pending[pi]) != ZSIL_OK) {

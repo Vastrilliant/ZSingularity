@@ -510,11 +510,21 @@ static BOOL g_resolveOk = NO;
 
 + (void *)nestedClassOfClass:(void *)klass name:(const char *)name {
     if (!klass || !name || !p_class_get_nested_types) return NULL;
+    size_t nameLen = strlen(name);
+    for (size_t i = 0; i < nameLen; i++) {
+        if (name[i] == '`') { nameLen = i; break; }
+    }
     void *iter = NULL;
     const void *nested;
     while ((nested = p_class_get_nested_types(klass, &iter))) {
         const char *nname = p_class_get_name ? p_class_get_name((void *)nested) : NULL;
-        if (nname && strcmp(nname, name) == 0) return (void *)nested;
+        if (!nname) continue;
+        if (strcmp(nname, name) == 0) return (void *)nested;
+        size_t nestedLen = strlen(nname);
+        for (size_t i = 0; i < nestedLen; i++) {
+            if (nname[i] == '`') { nestedLen = i; break; }
+        }
+        if (nestedLen == nameLen && strncmp(nname, name, nameLen) == 0) return (void *)nested;
     }
     return NULL;
 }

@@ -5,7 +5,7 @@
 
 #define ZSIL_HOOK_MAX_PARAMS 16
 #define ZSIL_HOOK_MAX_PATCHES 8
-#define ZSIL_HOOK_STUB_COUNT 128
+#define ZSIL_HOOK_STUB_COUNT 256
 
 typedef struct ZsilHookFrame {
     uint64_t x[8];
@@ -53,6 +53,7 @@ int zsil_a64_relocate_insn(uint32_t in, uint64_t from, uint64_t to, uint32_t *ou
 int zsil_a64_build_trampoline(uint8_t *base, void *target, int count);
 int zsil_hook_is_patched(void *methodInfo);
 int zsil_hook_uses_site(void *methodInfo);
+int zsil_hook_add_patches(void *methodInfo, ZsilMethod **prefixes, int prefixCount, ZsilMethod **postfixes, int postfixCount);
 int zsil_hook_install(ZsilVm *vm, void *methodInfo, void *klassHandle, const char *targetLabel, ZsilMethod **prefixes, int prefixCount, ZsilMethod **postfixes, int postfixCount);
 int zsil_hook_before(ZsilHookRecord *rec, ZsilHookFrame *frame, uint64_t *stackArgs);
 void zsil_hook_after(ZsilHookRecord *rec, ZsilHookFrame *frame, uint64_t *stackArgs);

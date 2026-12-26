@@ -104,6 +104,24 @@ static ZsilClass *shim_class(ZsilVm *vm, const char *ns, const char *name) {
     return zsil_find_external_class(vm, "", ns, name, NULL);
 }
 
+static ZsilPathResolverFn gPathResolver;
+
+void zsil_shims_set_path_resolver(ZsilPathResolverFn fn) {
+    gPathResolver = fn;
+}
+
+static const char *shim_bepinex_path(const char *property) {
+    if (gPathResolver) return gPathResolver(property);
+    if (strcmp(property, "PluginPath") == 0) return "/tmp";
+    if (strcmp(property, "ConfigPath") == 0) return "/tmp/Config";
+    if (strcmp(property, "CachePath") == 0) return "/tmp/Cache";
+    if (strcmp(property, "BepInExRootPath") == 0) return "/tmp";
+    if (strcmp(property, "GameRootPath") == 0) return "";
+    if (strcmp(property, "ProcessPath") == 0) return "";
+    if (strcmp(property, "ManagedPath") == 0) return "";
+    return NULL;
+}
+
 static ZsilClass *shim_resolve_type_spec(ZsilVm *vm, const char *spec) {
     if (!vm || !spec || !spec[0]) return NULL;
     char full[384];
@@ -465,7 +483,10 @@ int zsil_harmony_patch_all(ZsilVm *vm) {
             zsil_shims_log(2, "Harmony target method %s/%d not found", label, g->argCount);
             continue;
         }
-        if (zsil_hook_is_patched(methodHandle)) continue;
+        if (zsil_hook_is_patched(methodHandle)) {
+            zsil_hook_add_patches(methodHandle, g->prefixes, g->prefixCount, g->postfixes, g->postfixCount);
+            continue;
+        }
         void *function = *(void **)methodHandle;
         if (zsil_hook_install(vm, methodHandle, targetCls->hostHandle, label, g->prefixes, g->prefixCount, g->postfixes, g->postfixCount)) {
             patched++;
@@ -497,6 +518,19 @@ int zsil_shim_invoke(ZsilVm *vm, ZsilMethodInst *inst, const ZsilValue *thisVal,
     }
 
     if (owner->kind == ZSIL_CLASS_BUILTIN && owner->builtinId == 0) {
+        if (strcmp(tn, "Paths") == 0) {
+            if (strncmp(name, "get_", 4) == 0) {
+                const char *value = shim_bepinex_path(name + 4);
+                if (value) {
+                    ZsilValue text;
+                    if (zsil_new_string_utf8(vm, value, &text) == ZSIL_OK) {
+                        if (outRet) *outRet = text;
+                        return 1;
+                    }
+                }
+            }
+            return 1;
+        }
         if (strcmp(tn, "BasePlugin") == 0 || strcmp(tn, "BaseUnityPlugin") == 0) {
             if (strcmp(name, ".ctor") == 0) return 1;
             if (strcmp(name, "get_Log") == 0) {
