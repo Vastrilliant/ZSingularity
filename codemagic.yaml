@@ -288,6 +288,7 @@ workflows:
             mkdir -p "$JIT_FRAMEWORK/Headers" "$JIT_FRAMEWORK/Modules/StikJIT.swiftmodule"
             BASE="https://raw.githubusercontent.com/willfaust/madeira/d7b30a32968c794f43ca5c8e3c249404b272703e/app/Frameworks/StikJIT.xcframework/ios-arm64/StikJIT.framework"
             curl -fsSL --retry 3 --retry-all-errors "$BASE/StikJIT" -o "$JIT_FRAMEWORK/StikJIT"
+            chmod 755 "$JIT_FRAMEWORK/StikJIT"
             curl -fsSL --retry 3 --retry-all-errors "$BASE/Headers/StikJIT-Swift.h" -o "$JIT_FRAMEWORK/Headers/StikJIT-Swift.h"
             curl -fsSL --retry 3 --retry-all-errors "$BASE/Modules/module.modulemap" -o "$JIT_FRAMEWORK/Modules/module.modulemap"
             for f in arm64-apple-ios.swiftinterface arm64-apple-ios.private.swiftinterface arm64-apple-ios.swiftdoc arm64-apple-ios.abi.json; do

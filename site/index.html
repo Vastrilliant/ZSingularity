@@ -388,12 +388,17 @@ $("go").addEventListener("click", async () => {
       appex = new Blob([await fetchVerified(base + m.appex.file, m.appex.sha256)]);
       log("Fetched " + m.appex.file + " (" + fmtSize(appex.size) + ")");
     } else log("No extension in this build, skipping embed");
+    let jitHelper = null;
+    if (m.jitHelper) {
+      jitHelper = new Blob([await fetchVerified(base + m.jitHelper.file, m.jitHelper.sha256)]);
+      log("Fetched " + m.jitHelper.file + " (" + fmtSize(jitHelper.size) + ")");
+    } else log("No JIT helper extension in this build, skipping embed");
     log("Checksums OK", "k");
     log("Payload dylib: " + fmtSize(dylib.length) + " (" + dylib.length + " bytes)");
     let lastStage = "";
     let stageT = performance.now();
     let lastPct = -1;
-    const res = await inject(state.file, { dylib, appex }, {
+    const res = await inject(state.file, { dylib, appex, jitHelper }, {
       onLog: (msg, cls) => log("  " + msg, cls),
       onProgress(stage, f) {
         const [a, b] = STAGE_SPAN[stage] || [0, 1];

@@ -43,11 +43,15 @@ jobs:
 
           write_manifest() {
             local dir="$1" channel="$2" version="$3" build="$4" commit="$5"
-            local dylib_sha appex_sha="" appex_file=""
+            local dylib_sha appex_sha="" appex_file="" jithelper_sha="" jithelper_file=""
             dylib_sha="$(sha256sum "$dir/ZSingularity.dylib" | cut -d' ' -f1)"
             if [[ -s "$dir/ZSRamDonor.appex.zip" ]]; then
               appex_sha="$(sha256sum "$dir/ZSRamDonor.appex.zip" | cut -d' ' -f1)"
               appex_file="ZSRamDonor.appex.zip"
+            fi
+            if [[ -s "$dir/ZSJitHelper.appex.zip" ]]; then
+              jithelper_sha="$(sha256sum "$dir/ZSJitHelper.appex.zip" | cut -d' ' -f1)"
+              jithelper_file="ZSJitHelper.appex.zip"
             fi
             jq -n \
               --arg channel "$channel" \
@@ -57,13 +61,16 @@ jobs:
               --arg dylib_sha "$dylib_sha" \
               --arg appex_file "$appex_file" \
               --arg appex_sha "$appex_sha" \
+              --arg jithelper_file "$jithelper_file" \
+              --arg jithelper_sha "$jithelper_sha" \
               '{
                 channel: $channel,
                 version: $version,
                 build: (if $build == "" then null else $build end),
                 commit: (if $commit == "" then null else $commit end),
                 dylib: {file: "ZSingularity.dylib", sha256: $dylib_sha},
-                appex: (if $appex_file == "" then null else {file: $appex_file, sha256: $appex_sha} end)
+                appex: (if $appex_file == "" then null else {file: $appex_file, sha256: $appex_sha} end),
+                jitHelper: (if $jithelper_file == "" then null else {file: $jithelper_file, sha256: $jithelper_sha} end)
               }' > "$dir/manifest.json"
           }
 
@@ -74,6 +81,7 @@ jobs:
               --repo "$REPO" \
               --pattern 'ZSingularity.dylib' \
               --pattern 'ZSRamDonor.appex.zip' \
+              --pattern 'ZSJitHelper.appex.zip' \
               --dir "$dir" \
               --clobber || true
             if [[ ! -s "$dir/ZSingularity.dylib" ]]; then

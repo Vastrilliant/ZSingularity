@@ -25,6 +25,21 @@ function metaOf(e) {
   return { versionMadeBy: e.versionMadeBy, time: e.time, date: e.date, intAttr: e.intAttr, extAttr: e.extAttr };
 }
 
+async function prepareAppex(blob, appId, log) {
+  log("Extension archive: " + blob.size + " bytes");
+  const azip = await readZip(blob);
+  const list = azip.entries.filter((e) => !e.isDir && !e.name.startsWith("__MACOSX/") && !e.name.endsWith(".DS_Store") && !e.name.includes("/_CodeSignature/"));
+  const infoEntry = list.find((e) => /^[^/]+\.appex\/Info\.plist$/i.test(e.name));
+  if (!infoEntry) throw new Error("The extension archive has no <name>.appex/Info.plist.");
+  const bundleDir = infoEntry.name.replace(/\/Info\.plist$/i, "");
+  const bundleName = bundleDir.replace(/\.appex$/i, "");
+  const aParsed = parsePlist(await readEntryBytes(azip.blob, infoEntry));
+  const aExe = aParsed.root.get("CFBundleExecutable");
+  log("Extension: " + bundleDir + " \u00b7 " + list.length + " files \u00b7 executable " + aExe + " \u00b7 id " + aParsed.root.get("CFBundleIdentifier") + " -> " + appId + "." + bundleName + " \u00b7 plist format " + aParsed.format);
+  aParsed.root.set("CFBundleIdentifier", appId + "." + bundleName);
+  return { azip, list, infoEntry, bundleDir, aExe, infoBytes: serializePlist(aParsed.root, aParsed.format) };
+}
+
 export async function inject(ipa, payload, opts = {}) {
   const progress = opts.onProgress || (() => {});
   const log = opts.onLog || (() => {});
@@ -164,20 +179,12 @@ export async function inject(ipa, payload, opts = {}) {
     }
   }
 
-  let appex = null;
-  if (opts.embedAppex !== false && payload.appex) {
-    log("Extension archive: " + payload.appex.size + " bytes");
-    const azip = await readZip(payload.appex);
-    const list = azip.entries.filter((e) => !e.isDir && !e.name.startsWith("__MACOSX/") && !e.name.endsWith(".DS_Store") && !e.name.includes("/_CodeSignature/"));
-    const infoEntry = list.find((e) => /^[^/]+\.appex\/Info\.plist$/i.test(e.name));
-    if (!infoEntry) throw new Error("The extension archive has no <name>.appex/Info.plist.");
-    const bundleDir = infoEntry.name.replace(/\/Info\.plist$/i, "");
-    const bundleName = bundleDir.replace(/\.appex$/i, "");
-    const aParsed = parsePlist(await readEntryBytes(azip.blob, infoEntry));
-    const aExe = aParsed.root.get("CFBundleExecutable");
-    log("Extension: " + bundleDir + " \u00b7 " + list.length + " files \u00b7 executable " + aExe + " \u00b7 id " + aParsed.root.get("CFBundleIdentifier") + " -> " + appId + "." + bundleName + " \u00b7 plist format " + aParsed.format);
-    aParsed.root.set("CFBundleIdentifier", appId + "." + bundleName);
-    appex = { azip, list, infoEntry, bundleDir, aExe, infoBytes: serializePlist(aParsed.root, aParsed.format) };
+  const appexes = [];
+  if (opts.embedAppex !== false) {
+    if (payload.appex) appexes.push(await prepareAppex(payload.appex, appId, log));
+    else warnings.push("No memory donor extension was supplied, so RamBypass will be unavailable.");
+    if (payload.jitHelper) appexes.push(await prepareAppex(payload.jitHelper, appId, log));
+    else warnings.push("No JIT helper extension was supplied, so on-device JIT enablement will be unavailable.");
   }
 
   const dylibDest = appDir + "/Frameworks/" + DYLIB_NAME;
@@ -185,7 +192,9 @@ export async function inject(ipa, payload, opts = {}) {
   const drop = (e) => {
     if (e.name === dylibDest) { dropped.dylib++; log("Dropping existing " + e.name); return true; }
     if (e.name.startsWith(appDir + "/_CodeSignature/")) { dropped.signature++; return true; }
-    if (appex && e.name.startsWith(appDir + "/PlugIns/" + appex.bundleDir + "/")) { dropped.plugin++; return true; }
+    for (const ax of appexes) {
+      if (e.name.startsWith(appDir + "/PlugIns/" + ax.bundleDir + "/")) { dropped.plugin++; return true; }
+    }
     return false;
   };
 
@@ -207,23 +216,25 @@ export async function inject(ipa, payload, opts = {}) {
   const dylibCrc = crc32(0, payload.dylib);
   w.addStored(dylibDest, payload.dylib, dylibCrc, { extAttr: unixAttr(0o755) });
   log("Wrote " + dylibDest + " (" + payload.dylib.length + " bytes, crc32 " + (dylibCrc >>> 0).toString(16).padStart(8, "0") + ", mode 755)");
-  if (appex) {
-    for (const ae of appex.list) {
+  for (const ax of appexes) {
+    for (const ae of ax.list) {
       const dest = appDir + "/PlugIns/" + ae.name;
-      if (ae === appex.infoEntry) {
-        w.addStored(dest, appex.infoBytes, crc32(0, appex.infoBytes), { extAttr: unixAttr(0o644) });
+      if (ae === ax.infoEntry) {
+        w.addStored(dest, ax.infoBytes, crc32(0, ax.infoBytes), { extAttr: unixAttr(0o644) });
         continue;
       }
-      const isExe = appex.aExe && ae.name === appex.bundleDir + "/" + appex.aExe;
-      const mode = isExe ? 0o755 : (ae.extAttr >>> 16) & 0o777 || 0o644;
+      const isExe = ax.aExe && ae.name === ax.bundleDir + "/" + ax.aExe;
+      const fwMatch = /(?:^|\/)([^/]+)\.framework\/([^/]+)$/i.exec(ae.name);
+      const isFrameworkBinary = !!(fwMatch && fwMatch[1] === fwMatch[2]);
+      const mode = (isExe || isFrameworkBinary) ? 0o755 : ((ae.extAttr >>> 16) & 0o777) || 0o644;
       log("Wrote " + dest + " (method " + ae.method + ", " + ae.usize + " bytes, mode " + mode.toString(8) + ")");
-      const raw = await rawBlob(appex.azip.blob, ae);
+      const raw = await rawBlob(ax.azip.blob, ae);
       w.addEntry(
         { name: dest, method: ae.method, crc: ae.crc, csize: ae.csize, usize: ae.usize, time: ae.time, date: ae.date, extAttr: unixAttr(mode) },
         raw
       );
     }
-  } else if (opts.embedAppex !== false) warnings.push("No memory donor extension was supplied, so RamBypass will be unavailable.");
+  }
   log("Finalizing zip: " + w.central.length + " central directory entries");
   const blob = w.finish();
   progress("Done", 1);
@@ -235,7 +246,8 @@ export async function inject(ipa, payload, opts = {}) {
     appDir,
     arch: machInfo.slices.map((s) => s.arch),
     alreadyInjected: machInfo.slices.every((s) => s.already),
-    embeddedAppex: !!appex,
+    embeddedAppex: appexes.length > 0,
+    embeddedAppexes: appexes.map((ax) => ax.bundleDir),
     iapStatus,
     localizeStatus,
     hooksStatus,
