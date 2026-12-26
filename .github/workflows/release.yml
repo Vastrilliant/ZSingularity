@@ -216,7 +216,6 @@ jobs:
             cp mono-src/runtimes/ios-arm64/native/libSystem.Native.a mono/
             cp mono-src/runtimes/ios-arm64/native/libSystem.Globalization.Native.a mono/
             cp mono-src/runtimes/ios-arm64/native/libSystem.IO.Compression.Native.a mono/
-            cp mono-src/runtimes/ios-arm64/native/libSystem.Net.Security.Native.a mono/
             mkdir -p mono/bcl
             cp mono-src/runtimes/ios-arm64/lib/net9.0/*.dll mono/bcl/
             cp mono-src/runtimes/ios-arm64/native/System.Private.CoreLib.dll mono/bcl/
@@ -407,7 +406,6 @@ jobs:
             -lcompression \
             -lz \
             -licucore \
-            -lobjc \
             -lc++ \
             -stdlib=libc++ \
             -install_name "@rpath/ZSingularity.dylib" \
@@ -473,7 +471,6 @@ jobs:
             -Wl,-force_load,mono/libSystem.Native.a \
             -Wl,-force_load,mono/libSystem.Globalization.Native.a \
             -Wl,-force_load,mono/libSystem.IO.Compression.Native.a \
-            -Wl,-force_load,mono/libSystem.Net.Security.Native.a \
             -Wl,-force_load,jit/libmadeira_rppairing.a \
             -o ZSingularity.dylib
 
