@@ -150,7 +150,7 @@ static int zsil_exec_test(void *addr) {
 static uintptr_t gSelfImageStart;
 static uintptr_t gSelfImageEnd;
 static void *(*gRealMmap)(void *, size_t, int, int, int, off_t);
-static _Thread_local int tInMmapInterpose;
+static _Thread_local int tInMmapHook;
 static volatile unsigned long gBlessedRegions;
 
 static void zsil_init_image_range(void) {
@@ -177,44 +177,37 @@ static void zsil_init_image_range(void) {
     }
 }
 
-static void zsil_init_mmap_interposer(void) {
+static void zsil_init_mmap_hook(void) {
     if (gRealMmap) return;
     zsil_init_image_range();
     gRealMmap = (void *(*)(void *, size_t, int, int, int, off_t))dlsym(RTLD_NEXT, "mmap");
 }
 
-static void *zsil_mmap_interpose(void *addr, size_t length, int prot, int flags, int fd, off_t offset) {
+void *mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offset) {
     if (!gRealMmap) {
-        if (tInMmapInterpose) return (void *)-1;
-        tInMmapInterpose = 1;
-        zsil_init_mmap_interposer();
-        tInMmapInterpose = 0;
+        if (tInMmapHook) return (void *)-1;
+        tInMmapHook = 1;
+        zsil_init_mmap_hook();
+        tInMmapHook = 0;
         if (!gRealMmap) return (void *)-1;
     }
     void *result = gRealMmap(addr, length, prot, flags, fd, offset);
     if (result == MAP_FAILED) return result;
     if ((prot & PROT_EXEC) == 0) return result;
     if (fd != -1 || (flags & MAP_ANON) == 0) return result;
-    if (tInMmapInterpose || !gAcquired) return result;
+    if (tInMmapHook || !gAcquired) return result;
     uintptr_t caller = (uintptr_t)__builtin_return_address(0);
     if (caller < gSelfImageStart || caller >= gSelfImageEnd) return result;
-    tInMmapInterpose = 1;
+    tInMmapHook = 1;
     void *blessed = zsil_jit_prepare_region(result, length);
     if (blessed) {
         gBlessedRegions++;
     } else {
         jit_log(2, "could not bless executable mmap at %p (%zu bytes)", result, length);
     }
-    tInMmapInterpose = 0;
+    tInMmapHook = 0;
     return result;
 }
-
-__attribute__((used)) static struct {
-    const void *replacement;
-    const void *replacee;
-} zsilMmapInterposer __attribute__((section("__DATA,__interpose"))) = {
-    (const void *)&zsil_mmap_interpose, (const void *)&mmap
-};
 
 #endif
 
@@ -317,7 +310,7 @@ int zsil_jit_acquire(void) {
         return 0;
     }
 #if defined(__APPLE__)
-    zsil_init_mmap_interposer();
+    zsil_init_mmap_hook();
     void *page = mmap(NULL, ZSIL_JIT_PAGE_SIZE, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (page == MAP_FAILED) {
         jit_set_error("JIT is not enabled: could not reserve a probe page");
