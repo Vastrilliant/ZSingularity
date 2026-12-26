@@ -35,6 +35,8 @@ static BOOL gStaticDllsLoaded;
 static BOOL gMonoStarted;
 static int gMonoState;
 static int gBootstrapState;
+static int gBootstrapResult;
+static void *gBootstrapAssembly;
 static BOOL gManagedRuntimePreparing;
 static NSMutableArray<void (^)(BOOL)> *gManagedRuntimeWaiters;
 
@@ -272,12 +274,12 @@ static NSString *LMMD5HexOfFile(NSString *path) {
 }
 
 + (BOOL)hasMonoAssemblyNamed:(const char *)name {
-    if (!name || !gMonoAssemblies) return NO;
+    if (!name) return NO;
     for (NSValue *box in gMonoAssemblies) {
         const char *loaded = zsil_mono_assembly_name(box.pointerValue);
         if (loaded && strcmp(loaded, name) == 0) return YES;
     }
-    return NO;
+    return zsil_mono_has_loaded_assembly(name) != 0;
 }
 
 + (NSArray<NSString *> *)staticDllPaths {
@@ -418,18 +420,31 @@ static NSString *LMMD5HexOfFile(NSString *path) {
         ZLog(@"[LetheInterp] could not load ZsilBootstrap: %s", zsil_mono_last_error());
         return NO;
     }
+    gBootstrapAssembly = bootstrap;
     int32_t result = -1;
     int status = zsil_mono_invoke_named_int(bootstrap, "ZsilBootstrap", "Bootstrap", "Run", &result);
     if (status != ZSIL_MONO_OK) {
         ZLog(@"[LetheInterp] managed bootstrap failed: status %d %s", status, zsil_mono_last_error());
         return NO;
     }
-    if (result != 0) {
+    gBootstrapResult = result;
+    if (result != 0 && result != 2) {
         ZLog(@"[LetheInterp] managed bootstrap returned %d", result);
         return NO;
     }
     gBootstrapState = 1;
-    ZLog(@"[LetheInterp] managed bootstrap finished");
+    ZLog(@"[LetheInterp] managed bootstrap finished (result %d)", result);
+    return YES;
+}
+
++ (BOOL)executeBepInExPlugins {
+    if (!gBootstrapAssembly) return NO;
+    int32_t result = -1;
+    int status = zsil_mono_invoke_named_int(gBootstrapAssembly, "ZsilBootstrap", "Bootstrap", "ExecuteBepInExPlugins", &result);
+    if (status != ZSIL_MONO_OK || result != 0) {
+        ZLog(@"[LetheInterp] BepInEx chainloader failed: status %d result %d %s", status, result, zsil_mono_last_error());
+        return NO;
+    }
     return YES;
 }
 
@@ -448,13 +463,17 @@ static NSString *LMMD5HexOfFile(NSString *path) {
     [gManagedRuntimeWaiters addObject:[completion copy]];
     if (gManagedRuntimePreparing) return;
     gManagedRuntimePreparing = YES;
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        BOOL ready = [self loadStaticDlls];
-        dispatch_async(dispatch_get_main_queue(), ^{
-            gManagedRuntimePreparing = NO;
-            NSArray<void (^)(BOOL)> *waiters = [gManagedRuntimeWaiters copy];
-            [gManagedRuntimeWaiters removeAllObjects];
-            for (void (^waiter)(BOOL) in waiters) waiter(ready);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        BOOL mono = [self startMonoIfAvailable];
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            if (mono) [self runManagedBootstrap];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                BOOL ready = [self loadStaticDlls];
+                gManagedRuntimePreparing = NO;
+                NSArray<void (^)(BOOL)> *waiters = [gManagedRuntimeWaiters copy];
+                [gManagedRuntimeWaiters removeAllObjects];
+                for (void (^waiter)(BOOL) in waiters) waiter(ready);
+            });
         });
     });
 }
@@ -471,6 +490,10 @@ static NSString *LMMD5HexOfFile(NSString *path) {
     if ([self startMonoIfAvailable]) {
         gMonoAssemblies = [NSMutableArray array];
         [self runManagedBootstrap];
+        if (gBootstrapResult == 0 && [self executeBepInExPlugins]) {
+            ZLog(@"[LetheInterp] BepInEx chainloader loaded LetheStatic");
+            return YES;
+        }
         for (NSString *path in paths) {
             void *assembly = zsil_mono_load_assembly(path.UTF8String);
             if (!assembly) {

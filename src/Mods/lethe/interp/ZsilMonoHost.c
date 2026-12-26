@@ -139,6 +139,32 @@ const char *zsil_mono_assembly_name(void *assembly) {
     return image ? mono_image_get_name(image) : NULL;
 }
 
+typedef struct {
+    const char *name;
+    MonoAssembly *found;
+} ZsilMonoAssemblySearch;
+
+static void zsil_mono_search_assembly(void *data, void *user_data) {
+    ZsilMonoAssemblySearch *search = (ZsilMonoAssemblySearch *)user_data;
+    if (!data || search->found) return;
+    MonoImage *image = mono_assembly_get_image((MonoAssembly *)data);
+    const char *asmName = image ? mono_image_get_name(image) : NULL;
+    if (asmName && strcmp(asmName, search->name) == 0) search->found = (MonoAssembly *)data;
+}
+
+void *zsil_mono_find_assembly(const char *name) {
+    if (!name || !gStarted) return NULL;
+    ZsilMonoAssemblySearch search;
+    search.name = name;
+    search.found = NULL;
+    mono_assembly_foreach(zsil_mono_search_assembly, &search);
+    return search.found;
+}
+
+int zsil_mono_has_loaded_assembly(const char *name) {
+    return zsil_mono_find_assembly(name) != NULL ? 1 : 0;
+}
+
 static MonoClass *find_class(MonoImage *image, const char *namespaze, const char *typeName) {
     if (!image || !typeName) return NULL;
     const char *ns = namespaze ? namespaze : "";

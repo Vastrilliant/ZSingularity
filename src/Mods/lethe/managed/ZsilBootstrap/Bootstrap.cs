@@ -86,13 +86,95 @@ namespace ZsilBootstrap
                 {
                     Console.WriteLine("[ZsilBootstrap] BepInEx paths failed: " + ex);
                 }
-                return 0;
+                bool chainloader = false;
+                try
+                {
+                    chainloader = InitializeBepInExChainloader();
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine("[ZsilBootstrap] BepInEx chainloader failed: " + ex);
+                }
+                Console.WriteLine("[ZsilBootstrap] done (chainloader=" + (chainloader ? "ready" : "unavailable") + ")");
+                return chainloader ? 0 : 2;
             }
             catch (Exception ex)
             {
                 Console.WriteLine("[ZsilBootstrap] failed: " + ex);
                 return 1;
             }
+        }
+
+        private static object GetBepInExChainloader(bool create)
+        {
+            Type chainloaderType = Type.GetType("BepInEx.Unity.IL2CPP.IL2CPPChainloader, BepInEx.Unity.IL2CPP");
+            if (chainloaderType == null) return null;
+            PropertyInfo instanceProp = chainloaderType.GetProperty("Instance", BindingFlags.Public | BindingFlags.Static);
+            object instance = instanceProp != null ? instanceProp.GetValue(null) : null;
+            if (instance != null || !create) return instance;
+            instance = Activator.CreateInstance(chainloaderType);
+            if (instanceProp != null && instanceProp.CanWrite) instanceProp.SetValue(null, instance);
+            MethodInfo initialize = chainloaderType.GetMethod("Initialize", BindingFlags.Public | BindingFlags.Instance);
+            if (initialize == null) return instance;
+            try
+            {
+                initialize.Invoke(instance, new object[] { null });
+            }
+            catch (TargetInvocationException tie)
+            {
+                Console.WriteLine("[ZsilBootstrap] IL2CPPChainloader.Initialize threw: " + (tie.InnerException ?? tie));
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("[ZsilBootstrap] IL2CPPChainloader.Initialize threw: " + ex);
+            }
+            return instanceProp != null ? (instanceProp.GetValue(null) ?? instance) : instance;
+        }
+
+        public static bool InitializeBepInExChainloader()
+        {
+            Type chainloaderType = Type.GetType("BepInEx.Unity.IL2CPP.IL2CPPChainloader, BepInEx.Unity.IL2CPP");
+            if (chainloaderType == null)
+            {
+                Console.WriteLine("[ZsilBootstrap] BepInEx.Unity.IL2CPP is not available");
+                return false;
+            }
+            try
+            {
+                BepInEx.ConsoleManager.ConfigConsoleEnabled.Value = false;
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("[ZsilBootstrap] could not disable BepInEx console: " + ex.Message);
+            }
+            object instance = GetBepInExChainloader(true);
+            bool ok = instance != null && chainloaderType.IsInstanceOfType(instance);
+            Console.WriteLine("[ZsilBootstrap] IL2CPPChainloader " + (ok ? "initialized" : "unavailable"));
+            return ok;
+        }
+
+        public static int ExecuteBepInExPlugins()
+        {
+            Type chainloaderType = Type.GetType("BepInEx.Unity.IL2CPP.IL2CPPChainloader, BepInEx.Unity.IL2CPP");
+            object instance = GetBepInExChainloader(false);
+            if (instance == null) return -1;
+            MethodInfo execute = chainloaderType.GetMethod("Execute", BindingFlags.Public | BindingFlags.Instance);
+            if (execute == null) return -1;
+            try
+            {
+                execute.Invoke(instance, null);
+            }
+            catch (TargetInvocationException tie)
+            {
+                Console.WriteLine("[ZsilBootstrap] IL2CPPChainloader.Execute failed: " + (tie.InnerException ?? tie));
+                return -1;
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("[ZsilBootstrap] IL2CPPChainloader.Execute failed: " + ex);
+                return -1;
+            }
+            return 0;
         }
 
         public static string ComputeMarker(string gameBinary, string metadata, string unityVersion)
@@ -287,6 +369,13 @@ namespace ZsilBootstrap
                 return false;
             }
             string root = string.IsNullOrEmpty(runtimeDir) ? null : Path.GetDirectoryName(runtimeDir.TrimEnd('/', '\\'));
+            if (!string.IsNullOrEmpty(root))
+            {
+                foreach (string sub in new[] { "config", "plugins", "patchers", "cache" })
+                {
+                    try { Directory.CreateDirectory(Path.Combine(root, sub)); } catch (Exception) { }
+                }
+            }
             MethodInfo setExecutable = pathsType.GetMethod("SetExecutablePath", BindingFlags.Public | BindingFlags.Static);
             if (setExecutable == null) return false;
             string[] search = new string[] { runtimeDir, pluginDir }.Where(s => !string.IsNullOrEmpty(s)).ToArray();

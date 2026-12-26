@@ -232,6 +232,7 @@ jobs:
             fetch_dlls "$BEPINEX_FEED" bepinex.core 6.0.0-be.794 lib/netstandard2.0
             fetch_dlls "$BEPINEX_FEED" bepinex.unity.common 6.0.0-be.794 lib/netstandard2.0
             fetch_dlls "$BEPINEX_FEED" bepinex.unity.il2cpp 6.0.0-be.794 lib/net6.0
+            fetch_dlls "$BEPINEX_FEED" bepinex.preloader.core 6.0.0-be.794 lib/netstandard2.0
             fetch_dlls "$NUGET_FEED" harmonyx 2.10.2 lib/netstandard2.0
             fetch_dlls "$BEPINEX_FEED" il2cppinterop.runtime 1.6.0-ci.1191 lib/net6.0
             fetch_dlls "$BEPINEX_FEED" il2cppinterop.common 1.6.0-ci.1191 lib/netstandard2.0

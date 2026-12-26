@@ -35,6 +35,8 @@ const char *zsil_mono_version(void);
 const char *zsil_mono_last_error(void);
 void *zsil_mono_load_assembly(const char *path);
 const char *zsil_mono_assembly_name(void *assembly);
+void *zsil_mono_find_assembly(const char *name);
+int zsil_mono_has_loaded_assembly(const char *name);
 int zsil_mono_find_entries(void *assembly, ZsilMonoEntry **outEntries, int *outCount);
 void zsil_mono_free_entries(ZsilMonoEntry *entries);
 int zsil_mono_invoke_entry(void *assembly, const ZsilMonoEntry *entry);
