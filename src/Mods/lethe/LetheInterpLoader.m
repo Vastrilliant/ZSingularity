@@ -128,15 +128,18 @@ static NSString *LMMD5HexOfFile(NSString *path) {
 + (void)enableJitThroughHelperWithCompletion:(void (^)(BOOL))completion {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSString *detail = nil;
-        BOOL vpn = [ZSJitHelper loopbackVPNPresentWithDetail:&detail];
+        ZSJitLoopbackStatus vpn = [ZSJitHelper loopbackVPNStatusWithDetail:&detail];
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (!vpn) {
+            if (vpn == ZSJitLoopbackStatusMissing) {
                 NSString *message = [NSString stringWithFormat:@"LocalDevVPN is not connected (%@). Connect LocalDevVPN and try again.", detail ?: @"10.7.0.1 is unreachable"];
                 gLastJitMessage = message;
                 ZLog(@"[LetheInterp] %@", message);
                 [NSNotificationCenter.defaultCenter postNotificationName:ZSJitPairingDidChangeNotification object:nil];
                 completion(NO);
                 return;
+            }
+            if (vpn == ZSJitLoopbackStatusBlocked) {
+                ZLog(@"[LetheInterp] LocalDevVPN route is present but its probe failed (%@); trying JIT anyway", detail ?: @"unknown");
             }
             gLastJitMessage = nil;
             [ZSJitHelper enableJitWithCompletion:^(BOOL success, NSString *message) {
@@ -193,6 +196,10 @@ static NSString *LMMD5HexOfFile(NSString *path) {
     if (gLastJitMessage.length > 0) return gLastJitMessage;
     const char *error = zsil_jit_last_error();
     return (error && error[0]) ? [NSString stringWithUTF8String:error] : @"";
+}
+
++ (void)clearJitMessage {
+    gLastJitMessage = nil;
 }
 
 + (NSString *)modsRoot {

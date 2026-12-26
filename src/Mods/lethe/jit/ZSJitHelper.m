@@ -322,23 +322,22 @@ static void ZSJitPinCallback(const char *pin, void *context) {
     return gPairingPin;
 }
 
-+ (BOOL)loopbackVPNPresentWithDetail:(NSString * _Nullable * _Nullable)outDetail {
++ (ZSJitLoopbackStatus)loopbackVPNStatusWithDetail:(NSString * _Nullable * _Nullable)outDetail {
     if (outDetail) *outDetail = nil;
     NSString *iface = nil;
     NSString *address = nil;
     if (!ZSJitRouteToTarget(&iface, &address)) {
         if (outDetail) *outDetail = @"no route to 10.7.0.1";
-        return NO;
+        return ZSJitLoopbackStatusMissing;
     }
     BOOL isVPN = [iface hasPrefix:@"utun"] || [iface hasPrefix:@"ipsec"] || [iface hasPrefix:@"ppp"];
-    BOOL isLocalDevVPN = isVPN && [address hasPrefix:@"10.7."];
     if (!isVPN) {
         if (outDetail) *outDetail = [NSString stringWithFormat:@"routed via %@ %@, not a VPN", iface, address];
-        return NO;
+        return ZSJitLoopbackStatusMissing;
     }
-    if (!isLocalDevVPN) {
+    if (![address hasPrefix:@"10.7."]) {
         if (outDetail) *outDetail = [NSString stringWithFormat:@"routed via %@ %@, another VPN, not LocalDevVPN", iface, address];
-        return NO;
+        return ZSJitLoopbackStatusMissing;
     }
     struct sockaddr_in target;
     memset(&target, 0, sizeof(target));
@@ -349,7 +348,7 @@ static void ZSJitPinCallback(const char *pin, void *context) {
     int fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (fd < 0) {
         if (outDetail) *outDetail = @"could not open a socket";
-        return NO;
+        return ZSJitLoopbackStatusBlocked;
     }
     int one = 1;
     setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
@@ -381,10 +380,40 @@ static void ZSJitPinCallback(const char *pin, void *context) {
     close(fd);
     if (connected) {
         if (outDetail) *outDetail = [NSString stringWithFormat:@"connected via %@ %@", iface, address];
-        return YES;
+        return ZSJitLoopbackStatusReachable;
     }
     if (outDetail) *outDetail = failure ?: @"LocalDevVPN did not answer";
-    return NO;
+    return ZSJitLoopbackStatusBlocked;
+}
+
++ (BOOL)loopbackVPNPresentWithDetail:(NSString * _Nullable * _Nullable)outDetail {
+    return [self loopbackVPNStatusWithDetail:outDetail] != ZSJitLoopbackStatusMissing;
+}
+
++ (BOOL)isValidPairingData:(NSData *)data {
+    if (data.length == 0) return NO;
+    id plist = [NSPropertyListSerialization propertyListWithData:data options:NSPropertyListImmutable format:NULL error:nil];
+    if (![plist isKindOfClass:NSDictionary.class]) return NO;
+    NSDictionary *dictionary = plist;
+    NSData *publicKey = dictionary[@"public_key"];
+    NSData *privateKey = dictionary[@"private_key"];
+    NSString *identifier = dictionary[@"identifier"];
+    return [publicKey isKindOfClass:NSData.class] && publicKey.length == 32 &&
+           [privateKey isKindOfClass:NSData.class] && privateKey.length == 32 &&
+           [identifier isKindOfClass:NSString.class] && identifier.length > 0;
+}
+
++ (BOOL)importPairingData:(NSData *)data error:(NSString * _Nullable * _Nullable)outError {
+    if (![self isValidPairingData:data]) {
+        if (outError) *outError = @"That is not a valid RPPairing file.";
+        return NO;
+    }
+    if (![self storePairingData:data]) {
+        if (outError) *outError = @"The pairing file could not be saved.";
+        return NO;
+    }
+    ZLog(@"[ZSJitHelper] imported pairing file (%lu bytes)", (unsigned long)data.length);
+    return YES;
 }
 
 + (NSData *)jitScriptData {

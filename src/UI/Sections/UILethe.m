@@ -7,6 +7,16 @@
 static const CGFloat kZSLetheDeleteWidth = 72;
 static const CGFloat kZSLetheDeleteGap = 8;
 
+@interface ZSJitPairingPicker : NSObject <UIDocumentPickerDelegate>
+@property (nonatomic, copy) void (^completion)(NSURL *url);
+@end
+
+@implementation ZSJitPairingPicker
+- (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
+    if (self.completion && urls.firstObject) self.completion(urls.firstObject);
+}
+@end
+
 @interface ZSLetheModCard : UIView <UIGestureRecognizerDelegate>
 @property (nonatomic, copy) NSString *modID;
 @property (nonatomic, strong) UIView *card;
@@ -114,6 +124,7 @@ static const CGFloat kZSLetheDeleteGap = 8;
 @property (nonatomic, strong) id observer;
 @property (nonatomic, strong) id jitObserver;
 @property (nonatomic, strong) id pairingObserver;
+@property (nonatomic, strong) ZSJitPairingPicker *pairingPicker;
 @property (nonatomic, strong) UIButton *jitButton;
 @property (nonatomic, strong) UILabel *jitLabel;
 @property (nonatomic, strong) UIButton *updateButton;
@@ -137,6 +148,15 @@ static const CGFloat kZSLetheDeleteGap = 8;
     jitCard.layer.borderWidth = 1;
     jitCard.layer.borderColor = [zs_accent_green_color() colorWithAlphaComponent:0.2].CGColor;
     [self addArrangedSubview:jitCard];
+
+    UIButton *importPairingButton = zs_make_grouped_action_button(@"Import Pairing File", [UIColor colorWithRed:0.55 green:0.42 blue:1.0 alpha:1.0]);
+    [importPairingButton addTarget:self action:@selector(importPairingTapped) forControlEvents:UIControlEventTouchUpInside];
+    UIButton *removePairingButton = zs_make_grouped_action_button(@"Remove Pairing", [UIColor colorWithRed:0.55 green:0.42 blue:1.0 alpha:1.0]);
+    [removePairingButton addTarget:self action:@selector(removePairingTapped) forControlEvents:UIControlEventTouchUpInside];
+    UIView *pairingCard = zs_make_grouped_action_card(@[importPairingButton, removePairingButton]);
+    pairingCard.layer.borderWidth = 1;
+    pairingCard.layer.borderColor = [zs_accent_green_color() colorWithAlphaComponent:0.2].CGColor;
+    [self addArrangedSubview:pairingCard];
 
     ZSRow *autoJitRow = zs_make_switch_row(@"Enable JIT on startup", [LetheInterpLoader jitAutoEnable]);
     zs_add_unavailable_subtext(autoJitRow, @"Acquires JIT before any managed DLL or BepInEx component is allowed to run.");
@@ -245,6 +265,9 @@ static const CGFloat kZSLetheDeleteGap = 8;
             : @"JIT pairing: open Settings > Privacy & Security > Developer Mode and pair with ZSingularity.";
     } else if (error.length > 0) {
         self.jitLabel.text = [NSString stringWithFormat:@"JIT: not enabled (%@)", error];
+    } else if ([ZSJitHelper hasPairing]) {
+        self.jitLabel.text = @"JIT: not enabled. Pairing file stored — tap Enable JIT.";
+        [self refreshVpnHint];
     } else {
         self.jitLabel.text = @"JIT: not enabled. Nothing runs until JIT is acquired.";
         [self refreshVpnHint];
@@ -256,15 +279,60 @@ static const CGFloat kZSLetheDeleteGap = 8;
     __weak typeof(self) weakSelf = self;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSString *detail = nil;
-        BOOL vpn = [ZSJitHelper loopbackVPNPresentWithDetail:&detail];
+        ZSJitLoopbackStatus vpn = [ZSJitHelper loopbackVPNStatusWithDetail:&detail];
         dispatch_async(dispatch_get_main_queue(), ^{
             ZSLetheModsView *strongSelf = weakSelf;
             if (!strongSelf || [LetheInterpLoader jitAcquired] || [ZSJitHelper pairingInProgress]) return;
-            if (!vpn) {
+            if (vpn == ZSJitLoopbackStatusMissing) {
                 strongSelf.jitLabel.text = [NSString stringWithFormat:@"JIT: not enabled — LocalDevVPN is not connected (%@). Connect LocalDevVPN before enabling JIT.", detail ?: @"10.7.0.1 is unreachable"];
+            } else if (vpn == ZSJitLoopbackStatusBlocked) {
+                strongSelf.jitLabel.text = [NSString stringWithFormat:@"JIT: not enabled — LocalDevVPN route present, but probing it failed (%@).", detail ?: @"unknown"];
             }
         });
     });
+}
+
+- (void)showJitAlertWithTitle:(NSString *)title message:(NSString *)message {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
+                                                                   message:message
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [zs_key_window().rootViewController presentViewController:alert animated:YES completion:nil];
+    });
+}
+
+- (void)importPairingTapped {
+    ZSJitPairingPicker *picker = [ZSJitPairingPicker new];
+    __weak typeof(self) weakSelf = self;
+    picker.completion = ^(NSURL *url) {
+        BOOL scoped = [url startAccessingSecurityScopedResource];
+        NSData *data = [NSData dataWithContentsOfURL:url];
+        if (scoped) [url stopAccessingSecurityScopedResource];
+        NSString *error = nil;
+        BOOL ok = data.length > 0 && [ZSJitHelper importPairingData:data error:&error];
+        [LetheInterpLoader clearJitMessage];
+        [weakSelf refreshJitState];
+        [weakSelf showJitAlertWithTitle:ok ? @"Pairing File Imported" : @"Pairing File Failed"
+                                  message:ok ? @"The pairing file was saved. Tap Enable JIT to attach the debugger." : (error ?: @"Could not read the pairing file.")];
+    };
+    self.pairingPicker = picker;
+
+    UIDocumentPickerViewController *pickerVC = nil;
+    if (@available(iOS 14.0, *)) {
+        pickerVC = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeData, UTTypeItem]];
+    } else {
+        pickerVC = [[UIDocumentPickerViewController alloc] initWithDocumentTypes:@[@"public.data", @"public.item"] inMode:UIDocumentPickerModeOpen];
+    }
+    pickerVC.delegate = picker;
+    [zs_key_window().rootViewController presentViewController:pickerVC animated:YES completion:nil];
+}
+
+- (void)removePairingTapped {
+    [ZSJitHelper clearPairing];
+    [LetheInterpLoader clearJitMessage];
+    [self refreshJitState];
+    [self showJitAlertWithTitle:@"Pairing Removed" message:@"The stored pairing was removed. The next Enable JIT will ask you to pair again."];
 }
 
 - (void)enableJitTapped {

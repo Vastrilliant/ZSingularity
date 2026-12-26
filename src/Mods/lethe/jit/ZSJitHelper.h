@@ -4,6 +4,12 @@ NS_ASSUME_NONNULL_BEGIN
 
 extern NSNotificationName const ZSJitPairingDidChangeNotification;
 
+typedef NS_ENUM(NSInteger, ZSJitLoopbackStatus) {
+    ZSJitLoopbackStatusMissing = 0,
+    ZSJitLoopbackStatusReachable = 1,
+    ZSJitLoopbackStatusBlocked = 2,
+};
+
 @interface ZSJitHelper : NSObject
 
 + (BOOL)helperAvailable;
@@ -12,9 +18,12 @@ extern NSNotificationName const ZSJitPairingDidChangeNotification;
 + (BOOL)hasPairing;
 + (nullable NSData *)pairingData;
 + (BOOL)storePairingData:(NSData *)data;
++ (BOOL)isValidPairingData:(NSData *)data;
++ (BOOL)importPairingData:(NSData *)data error:(NSString * _Nullable * _Nullable)outError;
 + (void)clearPairing;
 + (BOOL)pairingInProgress;
 + (nullable NSString *)pairingPin;
++ (ZSJitLoopbackStatus)loopbackVPNStatusWithDetail:(NSString * _Nullable * _Nullable)outDetail;
 + (BOOL)loopbackVPNPresentWithDetail:(NSString * _Nullable * _Nullable)outDetail;
 + (void)beginPairingWithCompletion:(void (^)(BOOL success, NSString *message))completion;
 + (void)cancelPairing;
