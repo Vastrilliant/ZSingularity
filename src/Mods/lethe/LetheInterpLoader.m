@@ -18,6 +18,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 static NSString * const kDllFolder = @"dlls";
 static NSString * const kDllModsEnabledKey = @"ZSDllModsEnabled";
@@ -41,6 +42,9 @@ static void *gBootstrapAssembly;
 static BOOL gManagedRuntimePreparing;
 static NSMutableArray<void (^)(BOOL)> *gManagedRuntimeWaiters;
 static NSString *gLastJitMessage;
+static BOOL gHelperEnableInFlight;
+static volatile BOOL gHelperEnableFailed;
+static NSString *gHelperEnableMessage;
 
 static NSString *LMStaticDir(void) {
     NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
@@ -125,6 +129,76 @@ static NSString *LMMD5HexOfFile(NSString *path) {
     return YES;
 }
 
++ (void)startHelperEnableAndWaitWithCompletion:(void (^)(BOOL))completion {
+    if (gHelperEnableInFlight) {
+        ZLog(@"[LetheInterp] JIT helper request is already in flight");
+        completion(NO);
+        return;
+    }
+    gHelperEnableInFlight = YES;
+    gHelperEnableFailed = NO;
+    gHelperEnableMessage = nil;
+    ZLog(@"[LetheInterp] asking the JIT helper to attach the debugger");
+    [ZSJitHelper enableJitWithCompletion:^(BOOL success, NSString *message) {
+        gHelperEnableInFlight = NO;
+        gHelperEnableFailed = !success;
+        gHelperEnableMessage = [message copy];
+        if (success) ZLog(@"[LetheInterp] JIT helper request finished: %@", message ?: @"");
+        else ZLog(@"[LetheInterp] JIT helper failed: %@", message ?: @"unknown error");
+    }];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:90];
+        BOOL acquired = NO;
+        BOOL helperFailed = NO;
+        BOOL sawAttached = NO;
+        NSDate *lastAttempt = nil;
+        while (NSDate.date < deadline) {
+            if (zsil_jit_is_acquired()) {
+                acquired = YES;
+                break;
+            }
+            if (gHelperEnableFailed) {
+                helperFailed = YES;
+                break;
+            }
+            if (zsil_jit_is_debugged() && zsil_jit_is_traced()) {
+                if (!sawAttached) {
+                    sawAttached = YES;
+                    usleep(500 * 1000);
+                    continue;
+                }
+                if (!lastAttempt || -[lastAttempt timeIntervalSinceNow] >= 1.0) {
+                    lastAttempt = [NSDate date];
+                    if (zsil_jit_acquire()) {
+                        acquired = YES;
+                        break;
+                    }
+                }
+            }
+            usleep(250 * 1000);
+        }
+        if (acquired) {
+            ZLog(@"[LetheInterp] JIT acquired; asking the debugger to detach");
+            zsil_jit_detach();
+            [NSNotificationCenter.defaultCenter postNotificationName:ZSJitDidChangeNotification object:nil];
+        } else {
+            if (sawAttached) zsil_jit_detach();
+            if (helperFailed) {
+                ZLog(@"[LetheInterp] JIT not acquired: %@", gHelperEnableMessage ?: @"JIT helper failed");
+            } else if (!zsil_jit_is_debugged()) {
+                ZLog(@"[LetheInterp] JIT not acquired: the debugger did not attach within 90 seconds");
+            } else if (!zsil_jit_is_traced()) {
+                ZLog(@"[LetheInterp] JIT not acquired: CS_DEBUGGED is set but no debugger is attached");
+            } else {
+                ZLog(@"[LetheInterp] JIT not acquired: %s", zsil_jit_last_error());
+            }
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            completion(acquired);
+        });
+    });
+}
+
 + (void)enableJitThroughHelperWithCompletion:(void (^)(BOOL))completion {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSString *detail = nil;
@@ -142,10 +216,7 @@ static NSString *LMMD5HexOfFile(NSString *path) {
                 ZLog(@"[LetheInterp] LocalDevVPN route is present but the TCP probe failed (%@); continuing to enable JIT through the helper", detail ?: @"unknown");
             }
             gLastJitMessage = nil;
-            [ZSJitHelper enableJitWithCompletion:^(BOOL success, NSString *message) {
-                if (!success) ZLog(@"[LetheInterp] JIT helper failed: %@", message ?: @"unknown error");
-                completion([self acquireJit]);
-            }];
+            [self startHelperEnableAndWaitWithCompletion:completion];
         });
     });
 }

@@ -21,6 +21,7 @@ void zsil_jit_set_logger(ZsilJitLogFn fn);
 void zsil_jit_set_hooks(ZsilJitDebuggedFn debugged, ZsilJitPrepareFn prepare);
 int zsil_jit_cs_status(uint32_t *flags);
 int zsil_jit_is_debugged(void);
+int zsil_jit_is_traced(void);
 int zsil_jit_install_trap_handler(void);
 void *zsil_jit_prepare_region(void *addr, size_t len);
 void zsil_jit_detach(void);

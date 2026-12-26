@@ -10,6 +10,7 @@
 #include <mach/vm_region.h>
 #include <signal.h>
 #include <sys/mman.h>
+#include <sys/sysctl.h>
 #include <sys/ucontext.h>
 #include <unistd.h>
 
@@ -131,6 +132,19 @@ int zsil_jit_is_debugged(void) {
 #endif
 }
 
+int zsil_jit_is_traced(void) {
+#if defined(__APPLE__)
+    struct kinfo_proc info;
+    memset(&info, 0, sizeof(info));
+    size_t size = sizeof(info);
+    int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid() };
+    if (sysctl(mib, 4, &info, &size, NULL, 0) != 0) return 0;
+    return (info.kp_proc.p_flag & P_TRACED) != 0 ? 1 : 0;
+#else
+    return 0;
+#endif
+}
+
 #if defined(__APPLE__) && defined(__aarch64__)
 __attribute__((noinline))
 static void *zsil_brk_prepare(void *addr, size_t len) {
@@ -169,7 +183,7 @@ void *zsil_jit_prepare_region(void *addr, size_t len) {
 
 void zsil_jit_detach(void) {
 #if defined(__APPLE__) && defined(__aarch64__)
-    if (gAcquired) zsil_brk_detach();
+    zsil_brk_detach();
 #endif
 }
 
@@ -182,6 +196,14 @@ int zsil_jit_acquire(void) {
         return 0;
     }
 #if defined(__APPLE__)
+    void *direct = zsil_direct_rwx_probe();
+    if (direct) {
+        gProbePage = direct;
+        gPreparedPage = direct;
+        gAcquired = 1;
+        jit_log(1, "JIT acquired via direct RWX mapping (%p)", direct);
+        return 1;
+    }
     void *page = mmap(NULL, ZSIL_JIT_PAGE_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (page == MAP_FAILED) {
         jit_set_error("JIT is not enabled: could not reserve a probe page");
@@ -205,14 +227,6 @@ int zsil_jit_acquire(void) {
         return 1;
     }
     munmap(page, ZSIL_JIT_PAGE_SIZE);
-    void *direct = zsil_direct_rwx_probe();
-    if (direct) {
-        gProbePage = direct;
-        gPreparedPage = direct;
-        gAcquired = 1;
-        jit_log(1, "JIT acquired via direct RWX mapping (%p)", direct);
-        return 1;
-    }
     jit_set_error(prepared ? "JIT is not enabled: the prepared page is not executable"
                             : "JIT is not enabled: the debugger did not grant executable memory");
     return 0;
