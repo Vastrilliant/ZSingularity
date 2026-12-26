@@ -111,6 +111,9 @@ static const CGFloat kZSLetheDeleteGap = 8;
 
 @interface ZSLetheModsView () <UIDocumentPickerDelegate>
 @property (nonatomic, strong) id observer;
+@property (nonatomic, strong) id jitObserver;
+@property (nonatomic, strong) UIButton *jitButton;
+@property (nonatomic, strong) UILabel *jitLabel;
 @property (nonatomic, strong) UIButton *updateButton;
 @property (nonatomic, strong) UILabel *updateLabel;
 @property (nonatomic, copy) NSArray<NSDictionary *> *pendingUpdates;
@@ -125,6 +128,32 @@ static const CGFloat kZSLetheDeleteGap = 8;
     self.axis = UILayoutConstraintAxisVertical;
     self.spacing = 8;
     self.translatesAutoresizingMaskIntoConstraints = NO;
+
+    self.jitButton = zs_make_grouped_action_button(@"Enable JIT", [UIColor colorWithRed:0.55 green:0.42 blue:1.0 alpha:1.0]);
+    [self.jitButton addTarget:self action:@selector(enableJitTapped) forControlEvents:UIControlEventTouchUpInside];
+    UIView *jitCard = zs_make_grouped_action_card(@[self.jitButton]);
+    jitCard.layer.borderWidth = 1;
+    jitCard.layer.borderColor = [zs_accent_green_color() colorWithAlphaComponent:0.2].CGColor;
+    [self addArrangedSubview:jitCard];
+
+    ZSRow *autoJitRow = zs_make_switch_row(@"Enable JIT on startup", [LetheInterpLoader jitAutoEnable]);
+    zs_add_unavailable_subtext(autoJitRow, @"Acquires JIT before any managed DLL or BepInEx component is allowed to run.");
+    [autoJitRow.toggle addAction:[UIAction actionWithHandler:^(__kindof UIAction *action) {
+        [LetheInterpLoader setJitAutoEnable:((UISwitch *)action.sender).isOn];
+    }] forControlEvents:UIControlEventValueChanged];
+    UIView *autoJitCard = zs_make_grouped_action_card(@[autoJitRow]);
+    autoJitCard.layer.borderWidth = 1;
+    autoJitCard.layer.borderColor = [zs_accent_green_color() colorWithAlphaComponent:0.2].CGColor;
+    [self addArrangedSubview:autoJitCard];
+
+    UILabel *jitLabel = [[UILabel alloc] init];
+    jitLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    jitLabel.textColor = [UIColor colorWithWhite:1 alpha:0.6];
+    jitLabel.font = zs_mono_font(10, UIFontWeightRegular);
+    jitLabel.numberOfLines = 0;
+    self.jitLabel = jitLabel;
+    [self addArrangedSubview:jitLabel];
+    [self refreshJitState];
 
     UIButton *loadButton = zs_make_grouped_action_button(@"Load Mods", [UIColor colorWithRed:0.55 green:0.42 blue:1.0 alpha:1.0]);
     [loadButton addTarget:self action:@selector(loadTapped) forControlEvents:UIControlEventTouchUpInside];
@@ -176,6 +205,12 @@ static const CGFloat kZSLetheDeleteGap = 8;
                                                             usingBlock:^(NSNotification *note) {
         [weakSelf reload];
     }];
+    _jitObserver = [NSNotificationCenter.defaultCenter addObserverForName:ZSJitDidChangeNotification
+                                                                   object:nil
+                                                                    queue:NSOperationQueue.mainQueue
+                                                               usingBlock:^(NSNotification *note) {
+        [weakSelf refreshJitState];
+    }];
     [self reload];
     dispatch_async(dispatch_get_main_queue(), ^{
         [weakSelf checkDllUpdates];
@@ -185,6 +220,26 @@ static const CGFloat kZSLetheDeleteGap = 8;
 
 - (void)dealloc {
     if (_observer) [NSNotificationCenter.defaultCenter removeObserver:_observer];
+    if (_jitObserver) [NSNotificationCenter.defaultCenter removeObserver:_jitObserver];
+}
+
+- (void)refreshJitState {
+    BOOL acquired = [LetheInterpLoader jitAcquired];
+    [self.jitButton setTitle:acquired ? @"JIT Enabled" : @"Enable JIT" forState:UIControlStateNormal];
+    NSString *error = [LetheInterpLoader jitLastError];
+    if (acquired) {
+        self.jitLabel.text = @"JIT: enabled";
+    } else if (error.length > 0) {
+        self.jitLabel.text = [NSString stringWithFormat:@"JIT: not enabled (%@)", error];
+    } else {
+        self.jitLabel.text = @"JIT: not enabled. Nothing runs until JIT is acquired.";
+    }
+}
+
+- (void)enableJitTapped {
+    if ([LetheInterpLoader jitAcquired]) return;
+    [LetheInterpLoader acquireJit];
+    [self refreshJitState];
 }
 
 - (void)checkDllUpdates {

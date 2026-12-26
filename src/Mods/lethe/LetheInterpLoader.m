@@ -2,6 +2,7 @@
 #import "Lethe.dll.h"
 #import "Mods.h"
 #import "ZsilHostBridge.h"
+#import "ZsilJit.h"
 #import "ZsilMonoHost.h"
 #import "zsil_hook.h"
 #import "zsil_internal.h"
@@ -18,9 +19,12 @@
 static NSString * const kDllFolder = @"dlls";
 static NSString * const kDllModsEnabledKey = @"ZSDllModsEnabled";
 static NSString * const kMTCustomScriptsEnabledKey = @"ZSMTCustomScriptsEnabled";
+static NSString * const kAutoEnableJitKey = @"ZSJitAutoEnable";
 static NSString * const kMTCustomScriptsName = @"MTCustomScripts";
 static NSString * const kDllUpdateBase = @"https://api.lethelc.site/";
 static NSString * const kRuntimeFolder = @"LetheInterp/runtime";
+
+NSNotificationName const ZSJitDidChangeNotification = @"ZSJitDidChange";
 
 static ZsilVm *gVm;
 static NSMutableArray<NSValue *> *gAssemblies;
@@ -84,6 +88,45 @@ static NSString *LMMD5HexOfFile(NSString *path) {
 
 + (void)setMTCustomScriptsEnabled:(BOOL)enabled {
     [NSUserDefaults.standardUserDefaults setBool:enabled forKey:kMTCustomScriptsEnabledKey];
+}
+
++ (BOOL)jitAcquired {
+    return zsil_jit_is_acquired() != 0;
+}
+
++ (BOOL)jitAutoEnable {
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    if ([defaults objectForKey:kAutoEnableJitKey] == nil) return YES;
+    return [defaults boolForKey:kAutoEnableJitKey];
+}
+
++ (void)setJitAutoEnable:(BOOL)enabled {
+    [NSUserDefaults.standardUserDefaults setBool:enabled forKey:kAutoEnableJitKey];
+}
+
++ (BOOL)acquireJit {
+    if (zsil_jit_is_acquired()) return YES;
+    if (!zsil_jit_acquire()) {
+        ZLog(@"[LetheInterp] JIT not acquired: %s", zsil_jit_last_error());
+        return NO;
+    }
+    ZLog(@"[LetheInterp] JIT acquired");
+    [NSNotificationCenter.defaultCenter postNotificationName:ZSJitDidChangeNotification object:nil];
+    return YES;
+}
+
++ (void)startJitIfNeeded {
+    if (zsil_jit_is_acquired()) return;
+    if (![self jitAutoEnable]) {
+        ZLog(@"[LetheInterp] JIT auto-enable is off; waiting for Enable JIT");
+        return;
+    }
+    [self acquireJit];
+}
+
++ (NSString *)jitLastError {
+    const char *error = zsil_jit_last_error();
+    return (error && error[0]) ? [NSString stringWithUTF8String:error] : @"";
 }
 
 + (NSString *)modsRoot {
@@ -325,6 +368,10 @@ static NSString *LMMD5HexOfFile(NSString *path) {
 
 + (BOOL)loadStaticDlls {
     if (gStaticDllsLoaded) return YES;
+    if (!zsil_jit_is_acquired()) {
+        ZLog(@"[LetheInterp] JIT not acquired; managed DLLs are paused");
+        return NO;
+    }
     gStaticDllsLoaded = YES;
     [self prepareLethePaths];
     NSArray<NSString *> *paths = [self staticDllPaths];
@@ -373,6 +420,10 @@ static NSString *LMMD5HexOfFile(NSString *path) {
     dispatch_async(dispatch_get_main_queue(), ^{
         if (![self dllModsEnabled]) {
             ZLog(@"[LetheInterp] DLL mod loading disabled");
+            return;
+        }
+        if (!zsil_jit_is_acquired()) {
+            ZLog(@"[LetheInterp] JIT not acquired; nothing will run until JIT is enabled");
             return;
         }
         [self loadStaticDlls];

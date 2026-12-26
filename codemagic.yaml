@@ -241,6 +241,7 @@ workflows:
             -Wl,-sectcreate,__DATA,__zstips,src/Resources/tips.json \
             -Wl,-sectcreate,__DATA,__zsastcmetal,Astc.metallib \
             -Wl,-sectcreate,__DATA,__zsbcl,mono/lethe-runtime.zip \
+            -Wl,-sectcreate,__DATA,__zsjit,src/Mods/lethe/jit/madeira-jit.js \
             -I. \
             -Isrc/Core -Isrc/Core/RamBypass -Isrc/UI/Core -Isrc/UI/Sections -Isrc/UI/Components -Isrc/UI/Misc -Isrc/UI/Docs -Isrc/Mods -Isrc/Mods/lethe -Isrc/Mods/lethe/interp -Imono/mono-2.0 -Isrc/Mods/BundleTools -Isrc/Mods/Transcoder -Isrc/Network -Isrc/Diagnostics -Isrc/Resources -Isrc/Notifications \
             src/Mods/BundleTools/UnityBundleTools.m \
@@ -277,6 +278,7 @@ workflows:
             src/Mods/lethe/interp/zsil_hook.c \
             src/Mods/lethe/interp/zsil_shims.c \
             src/Mods/lethe/interp/ZsilMonoHost.c \
+            src/Mods/lethe/interp/ZsilJit.c \
             src/Network/LetheAuth.m \
             src/Network/LetheRedirect.m \
             src/Network/PatchManifestNetwork.m \

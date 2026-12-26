@@ -1107,36 +1107,49 @@ static void LMChanged(void) {
     return [lines componentsJoinedByString:@"\n"];
 }
 
+static BOOL gContentLoadingStarted;
+static BOOL gContentLoadingWaiting;
+
 + (void)startContentLoading {
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        zs_on_unity_ready(^{
-            BOOL hasStaticLethe = [LetheInterpLoader staticAssemblyNamed:@"Merged"];
-            BOOL hasStaticScripts = [LetheInterpLoader staticAssemblyNamed:@"ModularSkillScripts"];
-            BOOL hasStaticMotions = [LetheInterpLoader staticAssemblyNamed:@"motions"];
-            if (hasStaticLethe) {
-                ZLog(@"[Lethe] static Lethe.dll loaded; native Lethe content hooks disabled");
-            } else {
-                LMHookStaticData();
+    zs_on_unity_ready(^{
+        if (gContentLoadingStarted) return;
+        if (![LetheInterpLoader jitAcquired]) {
+            if (!gContentLoadingWaiting) {
+                gContentLoadingWaiting = YES;
+                ZLog(@"[Lethe] JIT not acquired; Lethe content loading is paused");
+                [[NSNotificationCenter defaultCenter] addObserverForName:ZSJitDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+                    [LetheMods startContentLoading];
+                }];
             }
-            if (hasStaticScripts) {
-                ZLog(@"[Lethe] static ModularSkillScripts.dll loaded; native ModularSkillScripts port disabled");
-            } else {
-                zs_lethe_scripts_install();
-            }
-            if (hasStaticMotions) {
-                ZLog(@"[Lethe] static motions.dll loaded; native motions port disabled");
-            } else {
-                zs_motions_install();
-            }
-            [LetheInterpLoader startDllLoading];
-            if (!hasStaticLethe) {
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    LMStartTextWatch();
-                    LMInstallSpriteHooks();
-                });
-            }
-        });
+            [LetheInterpLoader startJitIfNeeded];
+            return;
+        }
+        gContentLoadingStarted = YES;
+        BOOL hasStaticLethe = [LetheInterpLoader staticAssemblyNamed:@"Merged"];
+        BOOL hasStaticScripts = [LetheInterpLoader staticAssemblyNamed:@"ModularSkillScripts"];
+        BOOL hasStaticMotions = [LetheInterpLoader staticAssemblyNamed:@"motions"];
+        if (hasStaticLethe) {
+            ZLog(@"[Lethe] static Lethe.dll loaded; native Lethe content hooks disabled");
+        } else {
+            LMHookStaticData();
+        }
+        if (hasStaticScripts) {
+            ZLog(@"[Lethe] static ModularSkillScripts.dll loaded; native ModularSkillScripts port disabled");
+        } else {
+            zs_lethe_scripts_install();
+        }
+        if (hasStaticMotions) {
+            ZLog(@"[Lethe] static motions.dll loaded; native motions port disabled");
+        } else {
+            zs_motions_install();
+        }
+        [LetheInterpLoader startDllLoading];
+        if (!hasStaticLethe) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                LMStartTextWatch();
+                LMInstallSpriteHooks();
+            });
+        }
     });
 }
 
