@@ -2,8 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Runtime.Loader;
-using System.Text;
 using AsmResolver.DotNet;
 using AssetRipper.Primitives;
 using Cpp2IL.Core;
@@ -27,6 +27,9 @@ namespace ZsilBootstrap
             string metadata = Environment.GetEnvironmentVariable("ZSIL_GLOBAL_METADATA");
             string unityVersion = Environment.GetEnvironmentVariable("ZSIL_UNITY_VERSION");
             string interopDir = Environment.GetEnvironmentVariable("ZSIL_INTEROP_DIR");
+            string runtimeDir = Environment.GetEnvironmentVariable("ZSIL_RUNTIME_DIR");
+            string staticDir = Environment.GetEnvironmentVariable("ZSIL_STATIC_DIR");
+            string executablePath = Environment.GetEnvironmentVariable("ZSIL_EXECUTABLE_PATH");
             Console.WriteLine("[ZsilBootstrap] binary=" + (gameBinary ?? ""));
             Console.WriteLine("[ZsilBootstrap] metadata=" + (metadata ?? ""));
             Console.WriteLine("[ZsilBootstrap] unity=" + (unityVersion ?? ""));
@@ -34,8 +37,27 @@ namespace ZsilBootstrap
             try
             {
                 bool generated = EnsureInterop(gameBinary, metadata, unityVersion, interopDir);
-                InstallResolver(interopDir);
                 Console.WriteLine("[ZsilBootstrap] interop " + (generated ? "generated" : "reused"));
+                int loaded = InstallResolver(interopDir);
+                Console.WriteLine("[ZsilBootstrap] preloaded " + loaded + " interop assemblies");
+                try
+                {
+                    bool started = InitializeIl2CppInterop(unityVersion);
+                    Console.WriteLine("[ZsilBootstrap] Il2CppInterop runtime " + (started ? "started" : "not started"));
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine("[ZsilBootstrap] Il2CppInterop runtime failed: " + ex);
+                }
+                try
+                {
+                    bool paths = InitializeBepInExPaths(executablePath, runtimeDir, staticDir);
+                    Console.WriteLine("[ZsilBootstrap] BepInEx paths " + (paths ? "initialized" : "not initialized"));
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine("[ZsilBootstrap] BepInEx paths failed: " + ex);
+                }
                 return 0;
             }
             catch (Exception ex)
@@ -161,7 +183,7 @@ namespace ZsilBootstrap
         public static int InstallResolver(string interopDir)
         {
             if (string.IsNullOrEmpty(interopDir) || !Directory.Exists(interopDir)) return 0;
-            int added = 0;
+            int loaded = 0;
             AssemblyLoadContext.Default.Resolving += (context, name) =>
             {
                 string candidate = Path.Combine(interopDir, name.Name + ".dll");
@@ -173,14 +195,79 @@ namespace ZsilBootstrap
                 try
                 {
                     AssemblyLoadContext.Default.LoadFromAssemblyPath(file);
-                    added++;
+                    loaded++;
                 }
                 catch (Exception ex)
                 {
                     Console.WriteLine("[ZsilBootstrap] could not load " + Path.GetFileName(file) + ": " + ex.Message);
                 }
             }
-            return added;
+            return loaded;
+        }
+
+        public static bool InitializeIl2CppInterop(string unityVersion)
+        {
+            Type runtimeType = Type.GetType("Il2CppInterop.Runtime.Startup.Il2CppInteropRuntime, Il2CppInterop.Runtime");
+            Type configType = Type.GetType("Il2CppInterop.Runtime.Startup.RuntimeConfiguration, Il2CppInterop.Runtime");
+            if (runtimeType == null || configType == null)
+            {
+                Console.WriteLine("[ZsilBootstrap] Il2CppInterop.Runtime is not available");
+                return false;
+            }
+            object config = Activator.CreateInstance(configType);
+            PropertyInfo versionProperty = configType.GetProperty("UnityVersion", BindingFlags.Public | BindingFlags.Instance);
+            if (versionProperty != null && !string.IsNullOrEmpty(unityVersion))
+            {
+                versionProperty.SetValue(config, UnityVersion.Parse(unityVersion));
+            }
+            MethodInfo create = runtimeType.GetMethod("Create", BindingFlags.Public | BindingFlags.Static);
+            if (create == null)
+            {
+                Console.WriteLine("[ZsilBootstrap] Il2CppInteropRuntime.Create not found");
+                return false;
+            }
+            object runtime = create.Invoke(null, new object[] { config });
+            Type harmonyType = Type.GetType("Il2CppInterop.HarmonySupport.HarmonySupport, Il2CppInterop.HarmonySupport");
+            MethodInfo addHarmony = harmonyType != null
+                ? harmonyType.GetMethod("AddHarmonySupport", BindingFlags.Public | BindingFlags.Static)
+                : null;
+            if (addHarmony != null && addHarmony.IsGenericMethodDefinition)
+            {
+                addHarmony.MakeGenericMethod(runtimeType).Invoke(null, new object[] { runtime });
+            }
+            MethodInfo start = runtimeType.GetMethod("Start", BindingFlags.Public | BindingFlags.Instance);
+            if (start == null || runtime == null)
+            {
+                Console.WriteLine("[ZsilBootstrap] Il2CppInteropRuntime.Start not found");
+                return false;
+            }
+            start.Invoke(runtime, null);
+            return true;
+        }
+
+        public static bool InitializeBepInExPaths(string executablePath, string runtimeDir, string pluginDir)
+        {
+            Type pathsType = Type.GetType("BepInEx.Paths, BepInEx.Core");
+            if (pathsType == null)
+            {
+                Console.WriteLine("[ZsilBootstrap] BepInEx.Core is not available");
+                return false;
+            }
+            string root = string.IsNullOrEmpty(runtimeDir) ? null : Path.GetDirectoryName(runtimeDir.TrimEnd('/', '\\'));
+            MethodInfo setExecutable = pathsType.GetMethod("SetExecutablePath", BindingFlags.Public | BindingFlags.Static);
+            if (setExecutable == null) return false;
+            string[] search = new string[] { runtimeDir, pluginDir }.Where(s => !string.IsNullOrEmpty(s)).ToArray();
+            setExecutable.Invoke(null, new object[] { executablePath, root, runtimeDir, false, search });
+            MethodInfo setPlugin = pathsType.GetMethod("SetPluginPath", BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Static);
+            if (setPlugin != null && !string.IsNullOrEmpty(pluginDir))
+            {
+                setPlugin.Invoke(null, new object[] { pluginDir });
+            }
+            PropertyInfo pluginPath = pathsType.GetProperty("PluginPath", BindingFlags.Public | BindingFlags.Static);
+            PropertyInfo configPath = pathsType.GetProperty("ConfigPath", BindingFlags.Public | BindingFlags.Static);
+            Console.WriteLine("[ZsilBootstrap] BepInEx PluginPath=" + (pluginPath != null ? (pluginPath.GetValue(null) ?? "") : "") +
+                              " ConfigPath=" + (configPath != null ? (configPath.GetValue(null) ?? "") : ""));
+            return true;
         }
     }
 }

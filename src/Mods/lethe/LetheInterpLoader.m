@@ -410,6 +410,9 @@ static NSString *LMMD5HexOfFile(NSString *path) {
     setenv("ZSIL_GLOBAL_METADATA", metadata.UTF8String, 1);
     setenv("ZSIL_UNITY_VERSION", unityVersion.UTF8String, 1);
     setenv("ZSIL_INTEROP_DIR", interopDir.UTF8String, 1);
+    setenv("ZSIL_RUNTIME_DIR", runtimeDir.UTF8String, 1);
+    setenv("ZSIL_STATIC_DIR", (LMStaticDir() ?: @"").UTF8String, 1);
+    setenv("ZSIL_EXECUTABLE_PATH", (NSBundle.mainBundle.executablePath ?: @"").UTF8String, 1);
     void *bootstrap = zsil_mono_load_assembly(bootstrapPath.UTF8String);
     if (!bootstrap) {
         ZLog(@"[LetheInterp] could not load ZsilBootstrap: %s", zsil_mono_last_error());
