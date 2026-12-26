@@ -84,6 +84,16 @@ static int zsil_page_is_executable(void *addr) {
     if (kr != KERN_SUCCESS) return 0;
     return (info.protection & VM_PROT_EXECUTE) != 0;
 }
+
+static void *zsil_direct_rwx_probe(void) {
+    void *page = mmap(NULL, ZSIL_JIT_PAGE_SIZE, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (page == MAP_FAILED) return NULL;
+    if (!zsil_page_is_executable(page)) {
+        munmap(page, ZSIL_JIT_PAGE_SIZE);
+        return NULL;
+    }
+    return page;
+}
 #endif
 
 int zsil_jit_install_trap_handler(void) {
@@ -187,24 +197,37 @@ int zsil_jit_acquire(void) {
     memset(page, 0, ZSIL_JIT_PAGE_SIZE);
     void *prepared = zsil_jit_prepare_region(page, ZSIL_JIT_PAGE_SIZE);
 #if defined(__APPLE__)
-    if (!prepared || !zsil_page_is_executable(prepared)) {
-        munmap(page, ZSIL_JIT_PAGE_SIZE);
-        jit_set_error(prepared ? "JIT is not enabled: the prepared page is not executable"
-                                : "JIT is not enabled: the debugger did not grant executable memory");
-        return 0;
+    if (prepared && zsil_page_is_executable(prepared)) {
+        gProbePage = page;
+        gPreparedPage = prepared;
+        gAcquired = 1;
+        jit_log(1, "JIT acquired via debugger (probe %p, executable %p)", page, prepared);
+        return 1;
     }
+    munmap(page, ZSIL_JIT_PAGE_SIZE);
+    void *direct = zsil_direct_rwx_probe();
+    if (direct) {
+        gProbePage = direct;
+        gPreparedPage = direct;
+        gAcquired = 1;
+        jit_log(1, "JIT acquired via direct RWX mapping (%p)", direct);
+        return 1;
+    }
+    jit_set_error(prepared ? "JIT is not enabled: the prepared page is not executable"
+                            : "JIT is not enabled: the debugger did not grant executable memory");
+    return 0;
 #else
     if (!prepared) {
         free(page);
         jit_set_error("JIT is not enabled: the debugger did not grant executable memory");
         return 0;
     }
-#endif
     gProbePage = page;
     gPreparedPage = prepared;
     gAcquired = 1;
     jit_log(1, "JIT acquired (probe %p, executable %p)", page, prepared);
     return 1;
+#endif
 }
 
 int zsil_jit_is_acquired(void) {

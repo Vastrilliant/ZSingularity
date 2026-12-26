@@ -166,6 +166,35 @@ jobs:
             mkdir -p mono/bcl
             cp mono-src/runtimes/ios-arm64/lib/net9.0/*.dll mono/bcl/
             cp mono-src/runtimes/ios-arm64/native/System.Private.CoreLib.dll mono/bcl/
+            fetch_dlls() {
+              local feed="$1" pkg="$2" ver="$3" lib="$4"
+              local file="mono-src/pkg-${pkg}-${ver}.nupkg"
+              curl -fsSL --retry 3 --retry-all-errors "${feed}/${pkg}/${ver}/${pkg}.${ver}.nupkg" -o "${file}"
+              unzip -j -q -o "${file}" "${lib}/*.dll" -d mono/bcl
+              rm -f "${file}"
+            }
+            BEPINEX_FEED="https://nuget.bepinex.dev/v3/package"
+            NUGET_FEED="https://api.nuget.org/v3-flatcontainer"
+            fetch_dlls "$BEPINEX_FEED" bepinex.core 6.0.0-be.794 lib/netstandard2.0
+            fetch_dlls "$BEPINEX_FEED" bepinex.unity.common 6.0.0-be.794 lib/netstandard2.0
+            fetch_dlls "$BEPINEX_FEED" bepinex.unity.il2cpp 6.0.0-be.794 lib/net6.0
+            fetch_dlls "$NUGET_FEED" harmonyx 2.10.2 lib/netstandard2.0
+            fetch_dlls "$BEPINEX_FEED" il2cppinterop.runtime 1.6.0-ci.1191 lib/net6.0
+            fetch_dlls "$BEPINEX_FEED" il2cppinterop.common 1.6.0-ci.1191 lib/netstandard2.0
+            fetch_dlls "$BEPINEX_FEED" il2cppinterop.harmonysupport 1.6.0-ci.1191 lib/net6.0
+            fetch_dlls "$NUGET_FEED" monomod.runtimedetour 22.7.31.1 lib/netstandard2.0
+            fetch_dlls "$NUGET_FEED" monomod.utils 22.7.31.1 lib/netstandard2.0
+            fetch_dlls "$NUGET_FEED" monomod.backports 1.1.2 lib/net6.0
+            fetch_dlls "$NUGET_FEED" monomod.ilhelpers 1.1.0 lib/net6.0
+            fetch_dlls "$NUGET_FEED" mono.cecil 0.11.4 lib/netstandard2.0
+            fetch_dlls "$NUGET_FEED" semanticversioning 2.0.2 lib/netstandard2.0
+            fetch_dlls "$NUGET_FEED" assetripper.primitives 3.2.0 lib/netstandard2.0
+            fetch_dlls "$NUGET_FEED" iced 1.21.0 lib/netstandard2.0
+            fetch_dlls "$NUGET_FEED" microsoft.extensions.logging.abstractions 6.0.1 lib/netstandard2.0
+            fetch_dlls "$NUGET_FEED" microsoft.extensions.logging 6.0.0 lib/netstandard2.0
+            fetch_dlls "$NUGET_FEED" microsoft.extensions.dependencyinjection.abstractions 6.0.0 lib/netstandard2.0
+            fetch_dlls "$NUGET_FEED" microsoft.extensions.options 6.0.0 lib/netstandard2.0
+            fetch_dlls "$NUGET_FEED" microsoft.extensions.primitives 6.0.0 lib/netstandard2.0
             (cd mono/bcl && zip -q -r ../lethe-runtime.zip .)
             rm -rf mono-src mono.nupkg mono/bcl
             printf '%s\n' "$MONO_VERSION" > mono/.ref
