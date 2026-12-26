@@ -11,9 +11,15 @@ License: GPL-3.0-or-later (Madeira Converter Exception)
   `jit26_prepare_region` / `jit_install_trap_handler` reference implementation.
 - `appex/ZSJitHelper.swift`, `appex/Info.plist`: JIT helper app extension
   adapted from Madeira's `MadeiraJITHelper.swift` and `JITBuiltInMessages.swift`.
-  It links `StikJIT.framework` (fetched from the Madeira repository at the same
-  commit) and forwards `enable` / `prepare` requests to StikJIT, which attaches
-  the debugger and runs `madeira-jit.js` for the current process.
+  It links `StikJIT.framework` from the official StikJIT 2.0.1 release
+  (https://github.com/StikDebug/StikJIT/releases/tag/2.0.1) and forwards
+  `enable` / `prepare` requests to StikJIT, which attaches the debugger and runs
+  `madeira-jit.js` for the current process.
+- `appex/RSDPortResolver.swift`, `appex/RSDPortScanner.swift`: copied from Henge
+  (https://github.com/Leviidev/Henge, GPL-2.0-or-later) to find the dynamic
+  RemotePairing port (`_remotepairing._tcp`) and scan open ports when Bonjour
+  gives nothing, because every Apple device on the LAN advertises
+  `_remotepairing._tcp`.
 - `rppairing/MadeiraRPPairing.h`: C interface of Madeira's on-device remote
   pairing library (`build/rppairing-ios`, linked as `libmadeira_rppairing.a`).
   The build step compiles it from the Madeira source; `ZSJitHelper.m` resolves

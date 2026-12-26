@@ -283,17 +283,17 @@ workflows:
           set -euo pipefail
           IOS_SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
           JIT_FRAMEWORK="jit/StikJIT.framework"
-          if [[ ! -f "$JIT_FRAMEWORK/StikJIT" ]]; then
-            rm -rf "$JIT_FRAMEWORK"
-            mkdir -p "$JIT_FRAMEWORK/Headers" "$JIT_FRAMEWORK/Modules/StikJIT.swiftmodule"
-            BASE="https://raw.githubusercontent.com/willfaust/madeira/d7b30a32968c794f43ca5c8e3c249404b272703e/app/Frameworks/StikJIT.xcframework/ios-arm64/StikJIT.framework"
-            curl -fsSL --retry 3 --retry-all-errors "$BASE/StikJIT" -o "$JIT_FRAMEWORK/StikJIT"
+          if [[ ! -f "$JIT_FRAMEWORK/StikJIT" ]] || [[ ! -f jit/.stikjit-ref ]] || [[ "$(cat jit/.stikjit-ref)" != "2.0.1" ]]; then
+            rm -rf "$JIT_FRAMEWORK" jit/stikjit-src jit/stikjit.zip
+            mkdir -p jit
+            curl -fsSL --retry 3 --retry-all-errors \
+              "https://github.com/StikDebug/StikJIT/releases/download/2.0.1/StikJIT.xcframework.zip" \
+              -o jit/stikjit.zip
+            unzip -q jit/stikjit.zip -d jit/stikjit-src
+            cp -R jit/stikjit-src/StikJIT.xcframework/ios-arm64/StikJIT.framework "$JIT_FRAMEWORK"
+            rm -rf jit/stikjit-src jit/stikjit.zip
             chmod 755 "$JIT_FRAMEWORK/StikJIT"
-            curl -fsSL --retry 3 --retry-all-errors "$BASE/Headers/StikJIT-Swift.h" -o "$JIT_FRAMEWORK/Headers/StikJIT-Swift.h"
-            curl -fsSL --retry 3 --retry-all-errors "$BASE/Modules/module.modulemap" -o "$JIT_FRAMEWORK/Modules/module.modulemap"
-            for f in arm64-apple-ios.swiftinterface arm64-apple-ios.private.swiftinterface arm64-apple-ios.swiftdoc arm64-apple-ios.abi.json; do
-              curl -fsSL --retry 3 --retry-all-errors "$BASE/Modules/StikJIT.swiftmodule/$f" -o "$JIT_FRAMEWORK/Modules/StikJIT.swiftmodule/$f"
-            done
+            printf '%s\n' "2.0.1" > jit/.stikjit-ref
           fi
           if [[ ! -f "$JIT_FRAMEWORK/Info.plist" ]]; then
             /usr/libexec/PlistBuddy \
@@ -329,6 +329,8 @@ workflows:
             -Xlinker -e -Xlinker _NSExtensionMain \
             -Xlinker -rpath -Xlinker @executable_path/Frameworks \
             src/Mods/lethe/jit/appex/ZSJitHelper.swift \
+            src/Mods/lethe/jit/appex/RSDPortResolver.swift \
+            src/Mods/lethe/jit/appex/RSDPortScanner.swift \
             -o ZSJitHelper.appex/ZSJitHelper
 
           codesign -f -s - ZSJitHelper.appex/Frameworks/StikJIT.framework
