@@ -10,6 +10,7 @@
 #import <CoreGraphics/CoreGraphics.h>
 #import <ImageIO/ImageIO.h>
 #import <dlfcn.h>
+#include <string.h>
 
 NSNotificationName const ZSLetheModsDidChangeNotification = @"ZSLetheModsDidChange";
 

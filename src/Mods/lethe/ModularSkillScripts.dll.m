@@ -4,6 +4,7 @@
 #import "ZTweakLog.h"
 
 #import <dlfcn.h>
+#include <string.h>
 
 static const NSInteger kLSValueCount = 32;
 static NSString * const kLSPrefix = @"Modular/";
