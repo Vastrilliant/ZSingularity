@@ -11,6 +11,7 @@ static NSString * const kMotionsDefaultBase = @"10101_YiSang_BaseAppearance";
 
 static NSMutableDictionary<NSString *, NSString *> *gAppearanceBases;
 static NSMutableDictionary<NSString *, NSMutableArray<NSString *> *> *gAppearanceBundles;
+static NSMutableDictionary<NSString *, NSMutableArray<NSValue *> *> *gLoadedBundles;
 static NSMutableDictionary<NSString *, NSMutableDictionary<NSString *, NSString *> *> *gMotionDefinitions;
 static NSMutableDictionary<NSString *, NSMutableDictionary<NSString *, NSDictionary *> *> *gMotionSpecs;
 static NSMutableDictionary<NSString *, NSString *> *gAppearanceVFX;
@@ -23,6 +24,8 @@ static NSMutableDictionary<NSString *, NSMutableArray<NSString *> *> *gBuffBundl
 static void *gOrigLoadScene;
 static void *gOrigEndStage;
 static void *gOrigCreateSkin;
+
+static void MotionsLoadAppearanceBundles(void);
 
 static void MLog(NSString *message) {
     ZLog(@"[Motions] %@", message);
@@ -237,6 +240,7 @@ static NSUInteger MotionsValidateDefinitions(void) {
 }
 
 static void MotionsLoadAll(void) {
+    [gLoadedBundles removeAllObjects];
     [gMotionSpecs removeAllObjects];
     [gAppearanceBases removeAllObjects];
     [gAppearanceBundles removeAllObjects];
@@ -257,6 +261,7 @@ static void MotionsLoadAll(void) {
         MotionsLoadMod(modDir);
         modCount++;
     }
+    MotionsLoadAppearanceBundles();
     NSUInteger definitionCount = 0;
     for (NSDictionary *defs in gMotionDefinitions.allValues) definitionCount += defs.count;
     NSUInteger validDefinitions = MotionsValidateDefinitions();
@@ -269,6 +274,7 @@ static void MotionsLoadAll(void) {
 }
 
 static void MotionsUnloadAll(void) {
+    [gLoadedBundles removeAllObjects];
     [gMotionSpecs removeAllObjects];
     [gAppearanceBases removeAllObjects];
     [gAppearanceBundles removeAllObjects];
@@ -585,7 +591,263 @@ phase[@"sturn"] : nil;
     }
 }
 
-static void *MotionsBuildTimeline(NSString *name, NSDictionary *coin) {
+static void *MotionsLoadBundle(NSString *path) {
+    void *bundleCls = MotionsClass("AssetBundle", "UnityEngine", "UnityEngine.CoreModule");
+    if (!bundleCls) return NULL;
+    const void *loadFromFile = MotionsFindMethod(bundleCls, "LoadFromFile", 1, NULL);
+    if (!loadFromFile) return NULL;
+    void *pathStr = [IL2CppBridge il2CppStringFromNSString:path];
+    if (!pathStr) return NULL;
+    void *args[] = { pathStr };
+    void *exception = NULL;
+    void *bundle = [IL2CppBridge invokeMethod:loadFromFile onInstance:NULL args:args outException:&exception];
+    if (exception || !bundle) {
+        MLog([NSString stringWithFormat:@"could not load bundle %@", path.lastPathComponent]);
+        return NULL;
+    }
+    return bundle;
+}
+
+static void MotionsLoadAppearanceBundles(void) {
+    [gLoadedBundles removeAllObjects];
+    NSUInteger loaded = 0;
+    for (NSString *appearanceID in gAppearanceBundles.allKeys) {
+        NSMutableArray<NSValue *> *objects = [NSMutableArray array];
+        for (NSString *path in gAppearanceBundles[appearanceID]) {
+            void *bundle = MotionsLoadBundle(path);
+            if (bundle) {
+                [objects addObject:[NSValue valueWithPointer:bundle]];
+                loaded++;
+            }
+        }
+        if (objects.count) gLoadedBundles[appearanceID] = objects;
+    }
+    if (loaded > 0) MLog([NSString stringWithFormat:@"loaded %lu asset bundle(s) for %lu appearance(s)", (unsigned long)loaded, (unsigned long)gLoadedBundles.count]);
+}
+
+static void *MotionsFindBundleTimeline(NSString *appearanceID, NSString *detail) {
+    NSArray<NSValue *> *bundles = gLoadedBundles[appearanceID];
+    if (!bundles.count || !detail.length) return NULL;
+    void *timelineCls = MotionsClass("TimelineAsset", "UnityEngine.Timeline", "Unity.Timeline");
+    void *timelineType = MotionsTypeOf(timelineCls);
+    void *stringCls = MotionsClass("String", "System", "mscorlib");
+    if (!timelineType) return NULL;
+    NSString *want = detail.lowercaseString;
+    for (NSValue *box in bundles) {
+        void *bundle = box.pointerValue;
+        void *bundleCls = [IL2CppBridge classOfInstance:bundle];
+        const void *getAllAssetNames = MotionsFindMethod(bundleCls, "GetAllAssetNames", 0, NULL);
+        const void *loadAsset = MotionsFindMethod(bundleCls, "LoadAsset", 2, stringCls);
+        if (!getAllAssetNames || !loadAsset) continue;
+        void *exception = NULL;
+        void *names = [IL2CppBridge invokeMethod:getAllAssetNames onInstance:bundle args:NULL outException:&exception];
+        if (!names || exception) continue;
+        uint32_t count = [IL2CppBridge lengthOfArray:names];
+        for (uint32_t i = 0; i < count; i++) {
+            void **slot = (void **)[IL2CppBridge elementAddressOfArray:names index:i elementSize:sizeof(void *)];
+            if (!slot || !*slot) continue;
+            NSString *assetName = [IL2CppBridge nsStringFromIl2CppString:*slot];
+            if (!assetName) continue;
+            NSString *lower = assetName.lowercaseString;
+            if (!([lower isEqualToString:want] || [lower hasSuffix:[@"/" stringByAppendingString:want]] ||
+                  [lower hasPrefix:[want stringByAppendingString:@"."]] ||
+                  [lower containsString:[NSString stringWithFormat:@"/%@.", want]] ||
+                  [lower hasSuffix:[@"." stringByAppendingString:want]])) continue;
+            void *nameStr = [IL2CppBridge il2CppStringFromNSString:assetName];
+            void *args[] = { nameStr, timelineType };
+            exception = NULL;
+            void *timeline = [IL2CppBridge invokeMethod:loadAsset onInstance:bundle args:args outException:&exception];
+            if (timeline && !exception) return timeline;
+        }
+    }
+    return NULL;
+}
+
+static double MotionsBoxedDouble(void *boxed) {
+    if (!boxed) return 0.0;
+    double value = 0.0;
+    memcpy(&value, (uint8_t *)boxed + 0x10, sizeof(value));
+    return value;
+}
+
+static void *MotionsCopyClip(void *track, void *trackCls, void *typeCls, void *assetType, void *assetObj, double start, double duration, void *displayName) {
+    if (!track || !trackCls || !assetType) return NULL;
+    const void *createClip = MotionsFindMethod(trackCls, "CreateClip", 1, typeCls);
+    if (!createClip) return NULL;
+    void *args[] = { assetType };
+    void *exception = NULL;
+    void *clip = [IL2CppBridge invokeMethod:createClip onInstance:track args:args outException:&exception];
+    if (!clip || exception) return NULL;
+    void *clipCls = [IL2CppBridge classOfInstance:clip];
+    const void *setStart = MotionsFindMethod(clipCls, "set_start", 1, NULL);
+    const void *setDuration = MotionsFindMethod(clipCls, "set_duration", 1, NULL);
+    const void *setAsset = MotionsFindMethod(clipCls, "set_asset", 1, NULL);
+    const void *setDisplayName = MotionsFindMethod(clipCls, "set_displayName", 1, NULL);
+    if (setStart) { void *a[] = { &start }; [IL2CppBridge invokeMethod:setStart onInstance:clip args:a outException:NULL]; }
+    if (setDuration) { void *a[] = { &duration }; [IL2CppBridge invokeMethod:setDuration onInstance:clip args:a outException:NULL]; }
+    if (setAsset && assetObj) { void *a[] = { assetObj }; [IL2CppBridge invokeMethod:setAsset onInstance:clip args:a outException:NULL]; }
+    if (setDisplayName && displayName) { void *a[] = { displayName }; [IL2CppBridge invokeMethod:setDisplayName onInstance:clip args:a outException:NULL]; }
+    return clip;
+}
+
+static int MotionsCopyBundleTracks(void *intoTimeline, void *timelineCls, void *trackCls, void *typeCls, void *bundleTimeline) {
+    if (!intoTimeline || !bundleTimeline) return 0;
+    void *timelineInstCls = [IL2CppBridge classOfInstance:bundleTimeline];
+    const void *getTracks = MotionsFindMethod(timelineInstCls, "get_flattenedTracks", 0, NULL);
+    if (!getTracks) return 0;
+    void *exception = NULL;
+    void *tracks = [IL2CppBridge invokeMethod:getTracks onInstance:bundleTimeline args:NULL outException:&exception];
+    if (!tracks || exception) return 0;
+    uint32_t trackCount = [IL2CppBridge lengthOfArray:tracks];
+    int copiedTracks = 0;
+    for (uint32_t t = 0; t < trackCount; t++) {
+        void **trackSlot = (void **)[IL2CppBridge elementAddressOfArray:tracks index:t elementSize:sizeof(void *)];
+        if (!trackSlot || !*trackSlot) continue;
+        void *sourceTrack = *trackSlot;
+        void *sourceTrackCls = [IL2CppBridge classOfInstance:sourceTrack];
+        const void *getClips = MotionsFindMethod(sourceTrackCls, "get_clips", 0, NULL);
+        if (!getClips) continue;
+        exception = NULL;
+        void *clips = [IL2CppBridge invokeMethod:getClips onInstance:sourceTrack args:NULL outException:&exception];
+        if (!clips || exception) continue;
+        uint32_t clipCount = [IL2CppBridge lengthOfArray:clips];
+        if (clipCount == 0) continue;
+        const char *trackClassName = [IL2CppBridge nameOfClass:sourceTrackCls];
+        BOOL isAnimation = trackClassName && strstr(trackClassName, "AnimationTrack") != NULL;
+        const void *getTrackName = MotionsFindMethod(sourceTrackCls, "get_name", 0, NULL);
+        void *trackNameObj = getTrackName ? [IL2CppBridge invokeMethod:getTrackName onInstance:sourceTrack args:NULL outException:NULL] : NULL;
+        NSString *trackName = trackNameObj ? [IL2CppBridge nsStringFromIl2CppString:trackNameObj] : @"Track";
+        int trackError = 0;
+        void *newTrack = MotionsCreateTrack(intoTimeline, timelineCls, sourceTrackCls, typeCls, trackName, &trackError);
+        if (!newTrack) continue;
+        int copiedClips = 0;
+        for (uint32_t k = 0; k < clipCount; k++) {
+            void **clipSlot = (void **)[IL2CppBridge elementAddressOfArray:clips index:k elementSize:sizeof(void *)];
+            if (!clipSlot || !*clipSlot) continue;
+            void *clip = *clipSlot;
+            void *clipCls = [IL2CppBridge classOfInstance:clip];
+            const void *getStart = MotionsFindMethod(clipCls, "get_start", 0, NULL);
+            const void *getDuration = MotionsFindMethod(clipCls, "get_duration", 0, NULL);
+            const void *getAsset = MotionsFindMethod(clipCls, "get_asset", 0, NULL);
+            const void *getDisplayName = MotionsFindMethod(clipCls, "get_displayName", 0, NULL);
+            double start = getStart ? MotionsBoxedDouble([IL2CppBridge invokeMethod:getStart onInstance:clip args:NULL outException:NULL]) : 0.0;
+            double duration = getDuration ? MotionsBoxedDouble([IL2CppBridge invokeMethod:getDuration onInstance:clip args:NULL outException:NULL]) : 0.0;
+            void *asset = getAsset ? [IL2CppBridge invokeMethod:getAsset onInstance:clip args:NULL outException:NULL] : NULL;
+            void *displayName = getDisplayName ? [IL2CppBridge invokeMethod:getDisplayName onInstance:clip args:NULL outException:NULL] : NULL;
+            void *assetType = NULL;
+            if (isAnimation) {
+                void *animAssetCls = MotionsClass("AnimationPlayableAsset", "UnityEngine.Timeline", "Unity.Timeline");
+                assetType = MotionsTypeOf(animAssetCls);
+            } else if (asset) {
+                assetType = MotionsTypeOf([IL2CppBridge classOfInstance:asset]);
+            }
+            if (!assetType) continue;
+            if (MotionsCopyClip(newTrack, trackCls, typeCls, assetType, isAnimation ?
+NULL : asset, start, duration, displayName)) copiedClips++;
+        }
+        if (copiedClips > 0) copiedTracks++;
+    }
+    return copiedTracks;
+}
+
+static void *MotionsPrepareClipTemplate(void *asset, void *behaviourCls) {
+    if (!asset) return NULL;
+    void *assetCls = [IL2CppBridge classOfInstance:asset];
+    void *template = NULL;
+    void *templateField = [IL2CppBridge fieldNamed:"template" onClass:assetCls];
+    if (templateField) {
+        [IL2CppBridge copyInstanceFieldValue:templateField onInstance:asset toBuffer:&template];
+        if (!template) {
+            template = MotionsNewObjectClass(behaviourCls);
+            if (template) [IL2CppBridge setInstanceFieldValue:templateField onInstance:asset fromBuffer:&template];
+        }
+    } else {
+        template = MotionsNewObjectClass(behaviourCls);
+    }
+    return template;
+}
+
+static void *MotionsClipAsset(void *clip) {
+    if (!clip) return NULL;
+    const void *getAsset = MotionsFindMethod([IL2CppBridge classOfInstance:clip], "get_asset", 0, NULL);
+    return getAsset ? [IL2CppBridge invokeMethod:getAsset onInstance:clip args:NULL outException:NULL] : NULL;
+}
+
+static void MotionsAddZoomClips(void *timeline, void *timelineCls, void *trackCls, void *typeCls, NSArray *zooms, double duration) {
+    if (!zooms.count) return;
+    void *zoomTrackCls = MotionsClass("OnBattleCamZoomTrack_Transform", "", "Assembly-CSharp");
+    void *zoomClipCls = MotionsClass("OnBattleCamZoomClip", "", "Assembly-CSharp");
+    void *zoomBehaviourCls = MotionsClass("OnBattleCamZoomBehaviour", "", "Assembly-CSharp");
+    void *zoomInfoCls = MotionsClass("OnBattleCamZoomInfo", "", "Assembly-CSharp");
+    if (!zoomTrackCls || !zoomClipCls || !zoomBehaviourCls || !zoomInfoCls) {
+        MLog(@"camera zoom classes unavailable");
+        return;
+    }
+    void *track = MotionsCreateTrack(timeline, timelineCls, zoomTrackCls, typeCls, @"On Battle Cam Zoom Track", NULL);
+    if (!track) return;
+    int added = 0;
+    for (NSDictionary *zd in zooms) {
+        if (![zd isKindOfClass:NSDictionary.class]) continue;
+        double start = duration * MotionsDouble(zd, @"start", 0);
+        double clipDuration = MotionsDouble(zd, @"duration", 0);
+        if (clipDuration <= 0) continue;
+        void *clip = MotionsAddClip(track, trackCls, typeCls, zoomClipCls, start, clipDuration);
+        if (!clip) continue;
+        void *template = MotionsPrepareClipTemplate(MotionsClipAsset(clip), zoomBehaviourCls);
+        if (!template) continue;
+        void *info = MotionsNewObjectClass(zoomInfoCls);
+        if (!info) continue;
+        MotionsSetBool(info, zoomInfoCls, @"SetZoomAttacker", MotionsBool(zd, @"attacker", YES));
+        MotionsSetBool(info, zoomInfoCls, @"SetZoomTargets", MotionsBool(zd, @"targets", YES));
+        MotionsSetFloat(info, zoomInfoCls, @"SetZoomBetweenPoint", MotionsFloat(zd, @"between", 0));
+        MotionsSetFloat(info, zoomInfoCls, @"AxizY", MotionsFloat(zd, @"axisY", 0));
+        MotionsSetFloat(info, zoomInfoCls, @"size", MotionsFloat(zd, @"size", -2));
+        MotionsSetFloat(info, zoomInfoCls, @"duration", MotionsFloat(zd, @"zoomDuration", -1));
+        MotionsSetBool(info, zoomInfoCls, @"isRelative", MotionsBool(zd, @"isRelative", YES));
+        MotionsSetFloat(info, zoomInfoCls, @"focusSpeed", MotionsFloat(zd, @"focusSpeed", 0.2f));
+        MotionsSetEase(info, zoomInfoCls, @"easeType", MotionsString(zd, @"easeType", @"Unset"));
+        MotionsSetField(template, [IL2CppBridge classOfInstance:template], @"zoomInfo", &info);
+        added++;
+    }
+    if (added > 0) MLog([NSString stringWithFormat:@"added %d camera zoom clip(s)", added]);
+}
+
+static void MotionsAddRotateClips(void *timeline, void *timelineCls, void *trackCls, void *typeCls, NSArray *rotates, double duration) {
+    if (!rotates.count) return;
+    void *rotateTrackCls = MotionsClass("OnBattleCamRotateTrack", "", "Assembly-CSharp");
+    void *rotateClipCls = MotionsClass("OnBattleCamRotateClip", "", "Assembly-CSharp");
+    void *rotateBehaviourCls = MotionsClass("OnBattleCamRotateBehaviour", "", "Assembly-CSharp");
+    void *rotateInfoCls = MotionsClass("OnBattleCamRotateInfo", "", "Assembly-CSharp");
+    if (!rotateTrackCls || !rotateClipCls || !rotateBehaviourCls || !rotateInfoCls) {
+        MLog(@"camera rotate classes unavailable");
+        return;
+    }
+    void *track = MotionsCreateTrack(timeline, timelineCls, rotateTrackCls, typeCls, @"On Battle Cam Rotate Track", NULL);
+    if (!track) return;
+    int added = 0;
+    for (NSDictionary *rd in rotates) {
+        if (![rd isKindOfClass:NSDictionary.class]) continue;
+        double start = duration * MotionsDouble(rd, @"start", 0);
+        double clipDuration = MotionsDouble(rd, @"duration", 0);
+        if (clipDuration <= 0) continue;
+        void *clip = MotionsAddClip(track, trackCls, typeCls, rotateClipCls, start, clipDuration);
+        if (!clip) continue;
+        void *template = MotionsPrepareClipTemplate(MotionsClipAsset(clip), rotateBehaviourCls);
+        if (!template) continue;
+        void *info = MotionsNewObjectClass(rotateInfoCls);
+        if (!info) continue;
+        MotionsVector angle = MotionsVectorFromJSON(rd[@"targetAngle"]);
+        MotionsSetField(info, rotateInfoCls, @"targetAngle", &angle);
+        MotionsSetFloat(info, rotateInfoCls, @"duration", (float)clipDuration);
+        MotionsSetFloat(info, rotateInfoCls, @"focusRotateSpeed", MotionsFloat(rd, @"focusRotateSpeed", 0));
+        MotionsSetEase(info, rotateInfoCls, @"easeType", MotionsString(rd, @"easeType", @"Unset"));
+        MotionsSetField(template, [IL2CppBridge classOfInstance:template], @"rotateInfo", &info);
+        added++;
+    }
+    if (added > 0) MLog([NSString stringWithFormat:@"added %d camera rotate clip(s)", added]);
+}
+
+static void *MotionsBuildTimeline(NSString *name, NSDictionary *coin, NSString *appearanceID, NSString *detail) {
     void *timelineCls = MotionsClass("TimelineAsset", "UnityEngine.Timeline", "Unity.Timeline");
     void *soCls = MotionsClass("ScriptableObject", "UnityEngine", "UnityEngine.CoreModule");
     void *typeCls = MotionsClass("Type", "System", "mscorlib");
@@ -615,8 +877,16 @@ static void *MotionsBuildTimeline(NSString *name, NSDictionary *coin) {
     if (duration <= 0) duration = 1.0;
 
     int trackError = 0;
-    void *animTrack = MotionsCreateTrack(timeline, timelineCls, animTrackCls, typeCls, @"Animation Track 0", &trackError);
-    if (animTrack) MotionsAddClip(animTrack, trackCls, typeCls, animAssetCls, 0.0, duration);
+    int copiedTracks = 0;
+    void *bundleTimeline = MotionsFindBundleTimeline(appearanceID, detail);
+    if (bundleTimeline) {
+        copiedTracks = MotionsCopyBundleTracks(timeline, timelineCls, trackCls, typeCls, bundleTimeline);
+        if (copiedTracks > 0) MLog([NSString stringWithFormat:@"%@/%@: copied %d track(s) from bundle timeline", appearanceID, detail, copiedTracks]);
+    }
+    if (copiedTracks == 0) {
+        void *animTrack = MotionsCreateTrack(timeline, timelineCls, animTrackCls, typeCls, @"Animation Track 0", &trackError);
+        if (animTrack) MotionsAddClip(animTrack, trackCls, typeCls, animAssetCls, 0.0, duration);
+    }
 
     NSArray *hitCheckers = MotionsCoinArray(@"hitCheckers", coin);
     NSArray *shakes = MotionsCoinArray(@"shakes", coin);
@@ -674,6 +944,9 @@ static void *MotionsBuildTimeline(NSString *name, NSDictionary *coin) {
         }
     }
 
+    MotionsAddZoomClips(timeline, timelineCls, trackCls, typeCls, MotionsCoinArray(@"zooms", coin), duration);
+    MotionsAddRotateClips(timeline, timelineCls, trackCls, typeCls, MotionsCoinArray(@"rotates", coin), duration);
+
     int32_t durationMode = 1;
     const void *setDurationMode = MotionsFindMethod(timelineCls, "set_durationMode", 1, NULL);
     if (setDurationMode) {
@@ -713,7 +986,7 @@ static void MotionsAttachCustomMotion(void *appearance, NSString *appearanceID) 
         NSDictionary *firstCoin = [spec[@"coins"] firstObject];
         if (![firstCoin isKindOfClass:NSDictionary.class]) firstCoin = @{};
         NSString *timelineName = [NSString stringWithFormat:@"Custom_Created_%@_Coin_0", detail];
-        void *timeline = MotionsBuildTimeline(timelineName, firstCoin);
+        void *timeline = MotionsBuildTimeline(timelineName, firstCoin, appearanceID, detail);
         if (!timeline) continue;
         void *timelines = MotionsNewList(timelineCls);
         if (!timelines) continue;
@@ -767,6 +1040,7 @@ void zs_motions_install(void) {
     dispatch_once(&onceToken, ^{
         gAppearanceBases = [NSMutableDictionary dictionary];
         gAppearanceBundles = [NSMutableDictionary dictionary];
+        gLoadedBundles = [NSMutableDictionary dictionary];
         gMotionDefinitions = [NSMutableDictionary dictionary];
         gMotionSpecs = [NSMutableDictionary dictionary];
         gAppearanceVFX = [NSMutableDictionary dictionary];
