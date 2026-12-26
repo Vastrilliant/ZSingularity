@@ -138,6 +138,44 @@ ZSIL_HOOK_STUB_ASM(29)
 ZSIL_HOOK_STUB_ASM(30)
 ZSIL_HOOK_STUB_ASM(31)
 
+typedef struct HookCallSlot {
+    ZsilHookFrame frame;
+    ZsilHookRecord *rec;
+    uint64_t savedX19;
+    uint64_t savedX20;
+    uint64_t savedX29;
+    uint64_t savedX30;
+    struct HookCallSlot *prevLanding;
+} HookCallSlot;
+
+static _Thread_local HookCallSlot gHookCallSlots[32];
+static _Thread_local int gHookCallDepth;
+static _Thread_local HookCallSlot *gHookLandingSlot;
+
+HookCallSlot *hook_slot_enter(ZsilHookRecord *rec) {
+    if (gHookCallDepth >= 32) return NULL;
+    HookCallSlot *slot = &gHookCallSlots[gHookCallDepth++];
+    memset(slot, 0, sizeof(*slot));
+    slot->rec = rec;
+    return slot;
+}
+
+void hook_slot_prepare_landing(HookCallSlot *slot) {
+    if (!slot) return;
+    slot->prevLanding = gHookLandingSlot;
+    gHookLandingSlot = slot;
+}
+
+HookCallSlot *hook_slot_landing_slot(void) {
+    return gHookLandingSlot;
+}
+
+void hook_slot_leave(HookCallSlot *slot) {
+    if (!slot) return;
+    if (gHookLandingSlot == slot) gHookLandingSlot = slot->prevLanding;
+    if (gHookCallDepth > 0) gHookCallDepth--;
+}
+
 __asm__(
     ".text\n"
     ".p2align 2\n"
@@ -157,36 +195,142 @@ __asm__(
     "stp q4, q5, [sp, #144]\n"
     "stp q6, q7, [sp, #176]\n"
     "mov x0, x19\n"
-    "mov x1, sp\n"
+    "bl _hook_slot_enter\n"
+    "mov x20, x0\n"
+    "cbz x20, 9f\n"
+    "str x19, [x20, #240]\n"
+    "ldr x0, [sp, #240]\n"
+    "str x0, [x20, #248]\n"
+    "ldr x0, [sp, #248]\n"
+    "str x0, [x20, #256]\n"
+    "ldr x0, [sp, #256]\n"
+    "str x0, [x20, #264]\n"
+    "ldr x0, [sp, #264]\n"
+    "str x0, [x20, #272]\n"
+    "ldp q0, q1, [sp, #0]\n"
+    "stp q0, q1, [x20, #0]\n"
+    "ldp q0, q1, [sp, #32]\n"
+    "stp q0, q1, [x20, #32]\n"
+    "ldp q0, q1, [sp, #64]\n"
+    "stp q0, q1, [x20, #64]\n"
+    "ldp q0, q1, [sp, #96]\n"
+    "stp q0, q1, [x20, #96]\n"
+    "ldp q0, q1, [sp, #128]\n"
+    "stp q0, q1, [x20, #128]\n"
+    "ldp q0, q1, [sp, #160]\n"
+    "stp q0, q1, [x20, #160]\n"
+    "ldr q0, [sp, #192]\n"
+    "str q0, [x20, #192]\n"
+    "ldr q0, [sp, #208]\n"
+    "str q0, [x20, #208]\n"
+    "ldr q0, [sp, #224]\n"
+    "str q0, [x20, #224]\n"
+    "ldr x0, [x20, #240]\n"
+    "mov x1, x20\n"
     "add x2, sp, #272\n"
     "bl _zsil_hook_before\n"
-    "cbz w0, 1f\n"
-    "ldp q0, q1, [sp, #80]\n"
-    "ldp q2, q3, [sp, #112]\n"
-    "ldp q4, q5, [sp, #144]\n"
-    "ldp q6, q7, [sp, #176]\n"
+    "cbz w0, 5f\n"
+    "mov x0, x20\n"
+    "bl _hook_slot_prepare_landing\n"
+    "mov x9, x20\n"
+    "ldr x10, [x9, #240]\n"
+    "ldr x16, [x10, #0]\n"
+    "ldp x0, x1, [x9, #0]\n"
+    "ldp x2, x3, [x9, #16]\n"
+    "ldp x4, x5, [x9, #32]\n"
+    "ldp x6, x7, [x9, #48]\n"
+    "ldr x8, [x9, #64]\n"
+    "ldp q0, q1, [x9, #80]\n"
+    "ldp q2, q3, [x9, #112]\n"
+    "ldp q4, q5, [x9, #144]\n"
+    "ldp q6, q7, [x9, #176]\n"
+    "ldr x19, [x9, #248]\n"
+    "ldr x20, [x9, #256]\n"
+    "ldr x29, [x9, #264]\n"
+    "adrp x17, _zsil_hook_landing@PAGE\n"
+    "add x17, x17, _zsil_hook_landing@PAGEOFF\n"
+    "mov x30, x17\n"
+    "add sp, sp, #272\n"
+    "br x16\n"
+    "5:\n"
+    "ldr x0, [x20, #240]\n"
+    "mov x1, x20\n"
+    "add x2, sp, #272\n"
+    "bl _zsil_hook_after\n"
+    "sub sp, sp, #32\n"
+    "ldr x10, [x20, #208]\n"
+    "str x10, [sp, #0]\n"
+    "ldr q0, [x20, #224]\n"
+    "str q0, [sp, #16]\n"
+    "mov x0, x20\n"
+    "bl _hook_slot_leave\n"
+    "ldr x10, [x20, #248]\n"
+    "ldr x11, [x20, #256]\n"
+    "ldr x12, [x20, #264]\n"
+    "ldr x13, [x20, #272]\n"
+    "mov x19, x10\n"
+    "mov x20, x11\n"
+    "mov x29, x12\n"
+    "mov x30, x13\n"
+    "ldr q0, [sp, #16]\n"
+    "ldr x0, [sp, #0]\n"
+    "add sp, sp, #304\n"
+    "ret\n"
+    "9:\n"
+    "ldr x16, [x19, #0]\n"
     "ldp x0, x1, [sp, #0]\n"
     "ldp x2, x3, [sp, #16]\n"
     "ldp x4, x5, [sp, #32]\n"
     "ldp x6, x7, [sp, #48]\n"
     "ldr x8, [sp, #64]\n"
-    "ldr x16, [x19, #0]\n"
+    "ldp q0, q1, [sp, #80]\n"
+    "ldp q2, q3, [sp, #112]\n"
+    "ldp q4, q5, [sp, #144]\n"
+    "ldp q6, q7, [sp, #176]\n"
+    "ldr x9, [sp, #240]\n"
+    "ldr x10, [sp, #248]\n"
+    "ldr x11, [sp, #256]\n"
+    "ldr x12, [sp, #264]\n"
+    "mov x19, x9\n"
+    "mov x20, x10\n"
+    "mov x29, x11\n"
+    "mov x30, x12\n"
     "add sp, sp, #272\n"
-    "blr x16\n"
-    "sub sp, sp, #272\n"
-    "str x0, [sp, #208]\n"
-    "str q0, [sp, #224]\n"
-    "b 2f\n"
-    "1:\n"
-    "2:\n"
-    "mov x0, x19\n"
-    "mov x1, sp\n"
+    "br x16\n"
+    ".p2align 2\n"
+    "_zsil_hook_landing:\n"
+    "sub sp, sp, #32\n"
+    "str x0, [sp, #0]\n"
+    "str q0, [sp, #16]\n"
+    "bl _hook_slot_landing_slot\n"
+    "cbz x0, 7f\n"
+    "mov x19, x0\n"
+    "ldr x10, [sp, #0]\n"
+    "str x10, [x19, #208]\n"
+    "ldr q0, [sp, #16]\n"
+    "str q0, [x19, #224]\n"
+    "ldr x0, [x19, #240]\n"
+    "mov x1, x19\n"
+    "add x2, sp, #32\n"
     "bl _zsil_hook_after\n"
-    "ldr q0, [sp, #224]\n"
-    "ldr x0, [sp, #208]\n"
-    "add sp, sp, #240\n"
-    "ldp x29, x30, [sp, #16]\n"
-    "ldp x19, x20, [sp], #32\n"
+    "ldr x10, [x19, #208]\n"
+    "str x10, [sp, #0]\n"
+    "ldr q0, [x19, #224]\n"
+    "str q0, [sp, #16]\n"
+    "mov x0, x19\n"
+    "bl _hook_slot_leave\n"
+    "ldr x10, [x19, #248]\n"
+    "ldr x11, [x19, #256]\n"
+    "ldr x12, [x19, #264]\n"
+    "ldr x13, [x19, #272]\n"
+    "mov x19, x10\n"
+    "mov x20, x11\n"
+    "mov x29, x12\n"
+    "mov x30, x13\n"
+    "7:\n"
+    "ldr q0, [sp, #16]\n"
+    "ldr x0, [sp, #0]\n"
+    "add sp, sp, #32\n"
     "ret\n"
 );
 
@@ -645,7 +789,7 @@ int zsil_hook_before(ZsilHookRecord *rec, ZsilHookFrame *frame, uint64_t *stackA
     return 1;
 }
 
-void zsil_hook_after(ZsilHookRecord *rec, ZsilHookFrame *frame) {
+void zsil_hook_after(ZsilHookRecord *rec, ZsilHookFrame *frame, uint64_t *stackArgs) {
     if (!hook_record_is_valid(rec) || !rec->vm) return;
     ZsilVm *vm = rec->vm;
 #if defined(__APPLE__)
@@ -675,7 +819,7 @@ void zsil_hook_after(ZsilHookRecord *rec, ZsilHookFrame *frame) {
         int gp = rec->isStatic ? 0 : 1;
         int fp = 0;
         int sp = 0;
-        uint64_t *stackArgs = (uint64_t *)((uint8_t *)frame + 272);
+        if (!stackArgs) stackArgs = (uint64_t *)((uint8_t *)frame + 272);
         for (int i = 0; i < rec->paramCount; i++) {
             hook_read_target_param(rec, frame, stackArgs, &gp, &fp, &sp, i, &targs[i]);
         }

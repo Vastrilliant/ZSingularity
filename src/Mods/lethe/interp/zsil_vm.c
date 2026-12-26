@@ -19,14 +19,14 @@ ZsilVm *zsil_vm_create(const ZsilHost *host) {
 
 void zsil_vm_destroy(ZsilVm *vm) {
     if (!vm) return;
+    for (ZsilAssembly *a = vm->assemblies; a; a = a->next) {
+        zsil_meta_free(&a->meta);
+    }
     ZsilArenaBlock *b = vm->arena;
     while (b) {
         ZsilArenaBlock *next = b->next;
         free(b);
         b = next;
-    }
-    for (ZsilAssembly *a = vm->assemblies; a; a = a->next) {
-        zsil_meta_free(&a->meta);
     }
     free(vm);
 }

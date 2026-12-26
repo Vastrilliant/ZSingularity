@@ -55,7 +55,7 @@ int zsil_hook_is_patched(void *methodInfo);
 int zsil_hook_uses_site(void *methodInfo);
 int zsil_hook_install(ZsilVm *vm, void *methodInfo, void *klassHandle, const char *targetLabel, ZsilMethod **prefixes, int prefixCount, ZsilMethod **postfixes, int postfixCount);
 int zsil_hook_before(ZsilHookRecord *rec, ZsilHookFrame *frame, uint64_t *stackArgs);
-void zsil_hook_after(ZsilHookRecord *rec, ZsilHookFrame *frame);
+void zsil_hook_after(ZsilHookRecord *rec, ZsilHookFrame *frame, uint64_t *stackArgs);
 void zsil_hook_report(int *outRecordCount, int *outCallCount);
 
 #endif
