@@ -559,6 +559,14 @@ static ZsilStatus hook_invoke_patch(ZsilVm *vm, ZsilHookRecord *rec, ZsilHookFra
 
 static int gHookNesting;
 
+static int hook_record_is_valid(ZsilHookRecord *rec) {
+    if (!rec) return 0;
+    for (int i = 0; i < ZSIL_HOOK_STUB_COUNT; i++) {
+        if (zsil_hook_records[i] == rec) return 1;
+    }
+    return 0;
+}
+
 #if defined(__APPLE__)
 static uintptr_t hook_stack_headroom(void) {
     void *stackAddr = pthread_get_stackaddr_np(pthread_self());
@@ -578,7 +586,7 @@ static int hook_stack_headroom_ok(void) {
 #endif
 
 int zsil_hook_before(ZsilHookRecord *rec, ZsilHookFrame *frame, uint64_t *stackArgs) {
-    if (!rec || !rec->vm) return 1;
+    if (!hook_record_is_valid(rec) || !rec->vm) return 1;
     rec->callCount++;
     ZsilVm *vm = rec->vm;
     if (rec->callCount == 1) {
@@ -638,7 +646,7 @@ int zsil_hook_before(ZsilHookRecord *rec, ZsilHookFrame *frame, uint64_t *stackA
 }
 
 void zsil_hook_after(ZsilHookRecord *rec, ZsilHookFrame *frame) {
-    if (!rec || !rec->vm) return;
+    if (!hook_record_is_valid(rec) || !rec->vm) return;
     ZsilVm *vm = rec->vm;
 #if defined(__APPLE__)
     if (!pthread_main_np()) return;
