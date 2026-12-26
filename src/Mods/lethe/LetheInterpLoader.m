@@ -178,8 +178,7 @@ static NSString *LMMD5HexOfFile(NSString *path) {
             usleep(250 * 1000);
         }
         if (acquired) {
-            ZLog(@"[LetheInterp] JIT acquired; asking the debugger to detach");
-            zsil_jit_detach();
+            ZLog(@"[LetheInterp] JIT acquired; keeping the debugger attached");
             [NSNotificationCenter.defaultCenter postNotificationName:ZSJitDidChangeNotification object:nil];
         } else {
             if (sawAttached) zsil_jit_detach();

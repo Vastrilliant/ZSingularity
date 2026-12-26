@@ -1,16 +1,21 @@
 #include "ZsilJit.h"
 
+#include <setjmp.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #if defined(__APPLE__)
+#include <dlfcn.h>
+#include <libkern/OSCacheControl.h>
+#include <mach-o/loader.h>
 #include <mach/mach.h>
 #include <mach/vm_region.h>
 #include <signal.h>
 #include <sys/mman.h>
 #include <sys/sysctl.h>
+#include <sys/types.h>
 #include <sys/ucontext.h>
 #include <unistd.h>
 
@@ -58,6 +63,7 @@ void zsil_jit_set_hooks(ZsilJitDebuggedFn debugged, ZsilJitPrepareFn prepare) {
 }
 
 #if defined(__APPLE__)
+
 static void zsil_sigtrap_handler(int sig, siginfo_t *info, void *context) {
     (void)info;
     ucontext_t *uc = (ucontext_t *)context;
@@ -73,7 +79,9 @@ static void zsil_sigtrap_handler(int sig, siginfo_t *info, void *context) {
     uc->uc_mcontext->__ss.__x[0] = 0;
 }
 
-static int zsil_page_is_executable(void *addr) {
+static int zsil_page_protection(void *addr, int *outProt, int *outMax) {
+    if (outProt) *outProt = 0;
+    if (outMax) *outMax = 0;
     vm_address_t query = (vm_address_t)(uintptr_t)addr;
     vm_size_t size = 0;
     vm_region_basic_info_data_64_t info;
@@ -83,18 +91,131 @@ static int zsil_page_is_executable(void *addr) {
                                       (vm_region_info_t)&info, &count, &object);
     if (object != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), object);
     if (kr != KERN_SUCCESS) return 0;
-    return (info.protection & VM_PROT_EXECUTE) != 0;
+    if (outProt) *outProt = info.protection;
+    if (outMax) *outMax = info.max_protection;
+    return 1;
 }
 
-static void *zsil_direct_rwx_probe(void) {
-    void *page = mmap(NULL, ZSIL_JIT_PAGE_SIZE, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (page == MAP_FAILED) return NULL;
-    if (!zsil_page_is_executable(page)) {
-        munmap(page, ZSIL_JIT_PAGE_SIZE);
-        return NULL;
-    }
-    return page;
+static int zsil_page_is_executable(void *addr) {
+    int prot = 0;
+    if (!zsil_page_protection(addr, &prot, NULL)) return 0;
+    return (prot & VM_PROT_EXECUTE) != 0;
 }
+
+static sigjmp_buf gExecJmp;
+static volatile sig_atomic_t gExecGuardArmed;
+
+static void zsil_exec_fault_handler(int sig) {
+    if (gExecGuardArmed) {
+        gExecGuardArmed = 0;
+        siglongjmp(gExecJmp, sig);
+    }
+}
+
+static int zsil_exec_test(void *addr) {
+    if (!addr) return 0;
+    uint32_t code[2] = { 0xD2800540u, 0xD65F03C0u };
+    uint8_t *slot = (uint8_t *)addr + 0x100;
+    memcpy(slot, code, sizeof(code));
+    sys_icache_invalidate(slot, sizeof(code));
+
+    struct sigaction sa, oldSegv, oldBus, oldIll;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = zsil_exec_fault_handler;
+    sa.sa_flags = SA_NODEFER;
+    sigaction(SIGSEGV, &sa, &oldSegv);
+    sigaction(SIGBUS, &sa, &oldBus);
+    sigaction(SIGILL, &sa, &oldIll);
+
+    int result = 0;
+    int jumped = sigsetjmp(gExecJmp, 1);
+    if (jumped == 0) {
+        gExecGuardArmed = 1;
+        int (*fn)(void) = (int (*)(void))slot;
+        result = fn();
+        gExecGuardArmed = 0;
+    } else {
+        gExecGuardArmed = 0;
+        jit_log(2, "JIT execution test faulted (signal %d)", jumped);
+        result = -jumped;
+    }
+
+    sigaction(SIGSEGV, &oldSegv, NULL);
+    sigaction(SIGBUS, &oldBus, NULL);
+    sigaction(SIGILL, &oldIll, NULL);
+    jit_log(1, "JIT execution test returned %d", result);
+    return result == 42;
+}
+
+static uintptr_t gSelfImageStart;
+static uintptr_t gSelfImageEnd;
+static void *(*gRealMmap)(void *, size_t, int, int, int, off_t);
+static _Thread_local int tInMmapInterpose;
+static volatile unsigned long gBlessedRegions;
+
+static void zsil_init_image_range(void) {
+    if (gSelfImageStart) return;
+    Dl_info info;
+    if (dladdr((const void *)&zsil_init_image_range, &info) == 0 || !info.dli_fbase) return;
+    uintptr_t base = (uintptr_t)info.dli_fbase;
+    const struct mach_header_64 *header = (const struct mach_header_64 *)info.dli_fbase;
+    if (header->magic != MH_MAGIC_64) return;
+    uintptr_t end = base;
+    const struct load_command *cmd = (const struct load_command *)(header + 1);
+    for (uint32_t i = 0; i < header->ncmds; i++) {
+        if (cmd->cmdsize == 0) break;
+        if (cmd->cmd == LC_SEGMENT_64) {
+            const struct segment_command_64 *seg = (const struct segment_command_64 *)cmd;
+            uintptr_t segEnd = (uintptr_t)seg->vmaddr + (uintptr_t)seg->vmsize;
+            if (segEnd > end) end = segEnd;
+        }
+        cmd = (const struct load_command *)((const uint8_t *)cmd + cmd->cmdsize);
+    }
+    if (end > base) {
+        gSelfImageStart = base;
+        gSelfImageEnd = end;
+    }
+}
+
+static void zsil_init_mmap_interposer(void) {
+    if (gRealMmap) return;
+    zsil_init_image_range();
+    gRealMmap = (void *(*)(void *, size_t, int, int, int, off_t))dlsym(RTLD_NEXT, "mmap");
+}
+
+static void *zsil_mmap_interpose(void *addr, size_t length, int prot, int flags, int fd, off_t offset) {
+    if (!gRealMmap) {
+        if (tInMmapInterpose) return (void *)-1;
+        tInMmapInterpose = 1;
+        zsil_init_mmap_interposer();
+        tInMmapInterpose = 0;
+        if (!gRealMmap) return (void *)-1;
+    }
+    void *result = gRealMmap(addr, length, prot, flags, fd, offset);
+    if (result == MAP_FAILED) return result;
+    if ((prot & PROT_EXEC) == 0) return result;
+    if (fd != -1 || (flags & MAP_ANON) == 0) return result;
+    if (tInMmapInterpose || !gAcquired) return result;
+    uintptr_t caller = (uintptr_t)__builtin_return_address(0);
+    if (caller < gSelfImageStart || caller >= gSelfImageEnd) return result;
+    tInMmapInterpose = 1;
+    void *blessed = zsil_jit_prepare_region(result, length);
+    if (blessed) {
+        gBlessedRegions++;
+    } else {
+        jit_log(2, "could not bless executable mmap at %p (%zu bytes)", result, length);
+    }
+    tInMmapInterpose = 0;
+    return result;
+}
+
+__attribute__((used)) static struct {
+    const void *replacement;
+    const void *replacee;
+} zsilMmapInterposer __attribute__((section("__DATA,__interpose"))) = {
+    (const void *)&zsil_mmap_interpose, (const void *)&mmap
+};
+
 #endif
 
 int zsil_jit_install_trap_handler(void) {
@@ -196,41 +317,44 @@ int zsil_jit_acquire(void) {
         return 0;
     }
 #if defined(__APPLE__)
-    void *direct = zsil_direct_rwx_probe();
-    if (direct) {
-        gProbePage = direct;
-        gPreparedPage = direct;
-        gAcquired = 1;
-        jit_log(1, "JIT acquired via direct RWX mapping (%p)", direct);
-        return 1;
-    }
-    void *page = mmap(NULL, ZSIL_JIT_PAGE_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    zsil_init_mmap_interposer();
+    void *page = mmap(NULL, ZSIL_JIT_PAGE_SIZE, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (page == MAP_FAILED) {
         jit_set_error("JIT is not enabled: could not reserve a probe page");
         return 0;
     }
+    memset(page, 0, ZSIL_JIT_PAGE_SIZE);
+    int prot = 0, maxProt = 0;
+    zsil_page_protection(page, &prot, &maxProt);
+    if (zsil_page_is_executable(page)) {
+        gProbePage = page;
+        gPreparedPage = page;
+        gAcquired = 1;
+        jit_log(1, "JIT acquired via direct RWX mapping (%p, prot=%d max=%d)", page, prot, maxProt);
+        return 1;
+    }
+    void *prepared = zsil_jit_prepare_region(page, ZSIL_JIT_PAGE_SIZE);
+    prot = 0;
+    maxProt = 0;
+    zsil_page_protection(page, &prot, &maxProt);
+    if (prepared && (zsil_page_is_executable(prepared) || zsil_exec_test(prepared))) {
+        gProbePage = page;
+        gPreparedPage = prepared;
+        gAcquired = 1;
+        jit_log(1, "JIT acquired via debugger blessing (%p, prot=%d max=%d)", prepared, prot, maxProt);
+        return 1;
+    }
+    munmap(page, ZSIL_JIT_PAGE_SIZE);
+    jit_set_error(prepared ? "JIT is not enabled: the prepared page is not executable (prot=%d max=%d)" : "JIT is not enabled: the debugger did not grant executable memory", prot, maxProt);
+    return 0;
 #else
     void *page = calloc(1, ZSIL_JIT_PAGE_SIZE);
     if (!page) {
         jit_set_error("JIT is not enabled: could not reserve a probe page");
         return 0;
     }
-#endif
     memset(page, 0, ZSIL_JIT_PAGE_SIZE);
     void *prepared = zsil_jit_prepare_region(page, ZSIL_JIT_PAGE_SIZE);
-#if defined(__APPLE__)
-    if (prepared && zsil_page_is_executable(prepared)) {
-        gProbePage = page;
-        gPreparedPage = prepared;
-        gAcquired = 1;
-        jit_log(1, "JIT acquired via debugger (probe %p, executable %p)", page, prepared);
-        return 1;
-    }
-    munmap(page, ZSIL_JIT_PAGE_SIZE);
-    jit_set_error(prepared ? "JIT is not enabled: the prepared page is not executable"
-                            : "JIT is not enabled: the debugger did not grant executable memory");
-    return 0;
-#else
     if (!prepared) {
         free(page);
         jit_set_error("JIT is not enabled: the debugger did not grant executable memory");
