@@ -173,27 +173,37 @@ static NSDictionary *MotionsParseSkillData(NSString *path) {
     if (![json isKindOfClass:NSDictionary.class]) return nil;
     NSArray *coins = [json[@"coins"] isKindOfClass:NSArray.class] ? json[@"coins"] : nil;
     if (!coins) return nil;
-    NSMutableArray<NSDictionary *> *parsedCoins = [NSMutableArray array];
-    for (id rawCoin in coins) {
-        if (![rawCoin isKindOfClass:NSDictionary.class]) continue;
-        NSDictionary *coin = rawCoin;
-        NSMutableDictionary *parsed = [NSMutableDictionary dictionary];
-        if ([coin[@"totalDuration"] isKindOfClass:NSNumber.class]) parsed[@"totalDuration"] = coin[@"totalDuration"];
-        NSArray *phases = [coin[@"phases"] isKindOfClass:NSArray.class] ? coin[@"phases"] : @[];
-        NSArray *hitCheckers = [coin[@"hitCheckers"] isKindOfClass:NSArray.class] ? coin[@"hitCheckers"] : @[];
-        NSArray *zooms = [coin[@"zooms"] isKindOfClass:NSArray.class] ? coin[@"zooms"] : @[];
-        NSArray *rotates = [coin[@"rotates"] isKindOfClass:NSArray.class] ? coin[@"rotates"] : @[];
-        NSArray *shakes = [coin[@"shakes"] isKindOfClass:NSArray.class] ? coin[@"shakes"] : @[];
-        NSArray *vfx = [coin[@"vfx"] isKindOfClass:NSArray.class] ? coin[@"vfx"] : @[];
-        parsed[@"phaseCount"] = @(phases.count);
-        parsed[@"hitCheckerCount"] = @(hitCheckers.count);
-        parsed[@"zoomCount"] = @(zooms.count);
-        parsed[@"rotateCount"] = @(rotates.count);
-        parsed[@"shakeCount"] = @(shakes.count);
-        parsed[@"vfxCount"] = @(vfx.count);
-        [parsedCoins addObject:parsed];
-    }
-    return @{@"path": path, @"coins": parsedCoins};
+    return @{@"path": path, @"coins": coins};
+}
+
+static NSArray *MotionsCoinArray(NSString *key, NSDictionary *dict) {
+    id value = dict[key];
+    return [value isKindOfClass:NSArray.class] ? value : @[];
+}
+
+static float MotionsFloat(NSDictionary *dict, NSString *key, float fallback) {
+    id value = dict[key];
+    return [value isKindOfClass:NSNumber.class] ? [value floatValue] : fallback;
+}
+
+static double MotionsDouble(NSDictionary *dict, NSString *key, double fallback) {
+    id value = dict[key];
+    return [value isKindOfClass:NSNumber.class] ? [value doubleValue] : fallback;
+}
+
+static int32_t MotionsInt(NSDictionary *dict, NSString *key, int32_t fallback) {
+    id value = dict[key];
+    return [value isKindOfClass:NSNumber.class] ? [value intValue] : fallback;
+}
+
+static BOOL MotionsBool(NSDictionary *dict, NSString *key, BOOL fallback) {
+    id value = dict[key];
+    return [value isKindOfClass:NSNumber.class] ? [value boolValue] : fallback;
+}
+
+static NSString *MotionsString(NSDictionary *dict, NSString *key, NSString *fallback) {
+    id value = dict[key];
+    return [value isKindOfClass:NSString.class] ? value : fallback;
 }
 
 static NSUInteger MotionsValidateDefinitions(void) {
@@ -213,7 +223,7 @@ static NSUInteger MotionsValidateDefinitions(void) {
                 specs[detail] = spec;
                 NSArray *coins = spec[@"coins"];
                 coinCount += coins.count;
-                for (NSDictionary *coin in coins) phaseCount += [coin[@"phaseCount"] unsignedIntegerValue];
+                for (NSDictionary *coin in coins) phaseCount += MotionsCoinArray(@"phases", coin).count;
             } else {
                 invalid++;
                 MLog([NSString stringWithFormat:@"invalid motion definition %@ (%@)", path, detail]);
@@ -309,16 +319,79 @@ static void *MotionsHookCreateSkin(void *view, void *appearanceID, void *parent,
     return result;
 }
 
+typedef struct {
+    float x;
+    float y;
+    float z;
+} MotionsVector;
+
 static void *MotionsClass(const char *name, const char *ns, const char *asmSub) {
-    return [IL2CppBridge classNamed:name inNamespace:ns assemblyContains:asmSub];
+    void *klass = [IL2CppBridge classNamed:name inNamespace:ns assemblyContains:asmSub ? asmSub : ""];
+    if (!klass && asmSub && asmSub[0]) klass = [IL2CppBridge classNamed:name inNamespace:ns assemblyContains:""];
+    return klass;
 }
 
 static void *MotionsTypeOf(void *klass) {
     return klass ? [IL2CppBridge reflectionTypeForClass:klass] : NULL;
 }
 
+static const void *MotionsFindMethod(void *klass, const char *name, int argCount, void *param0Class) {
+    for (void *current = klass; current; current = [IL2CppBridge parentOfClass:current]) {
+        const void *method = param0Class
+            ? [IL2CppBridge methodOnClass:current name:name argCount:argCount param0ClassIs:param0Class]
+            : [IL2CppBridge methodOnClass:current name:name argCount:argCount];
+        if (method) return method;
+    }
+    return NULL;
+}
+
+static void *MotionsNewObjectClass(void *klass) {
+    if (!klass) return NULL;
+    void *obj = [IL2CppBridge newObjectForClass:klass];
+    if (!obj) return NULL;
+    const void *ctor = [IL2CppBridge methodOnClass:klass name:".ctor" argCount:0];
+    if (ctor) {
+        void *exception = NULL;
+        [IL2CppBridge invokeMethod:ctor onInstance:obj args:NULL outException:&exception];
+        if (exception) return NULL;
+    }
+    return obj;
+}
+
+static BOOL MotionsSetField(void *obj, void *klass, const char *fieldName, const void *value) {
+    if (!obj || !klass || !fieldName || !value) return NO;
+    void *field = [IL2CppBridge fieldNamed:fieldName onClass:klass];
+    if (!field) return NO;
+    [IL2CppBridge setInstanceFieldValue:field onInstance:obj fromBuffer:(void *)value];
+    return YES;
+}
+
+static BOOL MotionsSetFloat(void *obj, void *klass, const char *fieldName, float value) {
+    return MotionsSetField(obj, klass, fieldName, &value);
+}
+
+static BOOL MotionsSetInt(void *obj, void *klass, const char *fieldName, int32_t value) {
+    return MotionsSetField(obj, klass, fieldName, &value);
+}
+
+static BOOL MotionsSetBool(void *obj, void *klass, const char *fieldName, BOOL value) {
+    uint8_t flag = value ? 1 : 0;
+    return MotionsSetField(obj, klass, fieldName, &flag);
+}
+
+static MotionsVector MotionsVectorFromJSON(id json) {
+    MotionsVector v = {0, 0, 0};
+    if (![json isKindOfClass:NSDictionary.class]) return v;
+    v.x = MotionsFloat(json, @"x", 0);
+    v.y = MotionsFloat(json, @"y", 0);
+    v.z = MotionsFloat(json, @"z", 0);
+    return v;
+}
+
 static BOOL MotionsEnumValue(const char *enumName, NSString *member, int32_t *outValue) {
+    if (!member.length) return NO;
     void *klass = MotionsClass(enumName, "", "Assembly-CSharp");
+    if (!klass) klass = MotionsClass(enumName, "", "");
     void *type = MotionsTypeOf(klass);
     void *enumClass = MotionsClass("Enum", "System", "mscorlib");
     void *typeClass = MotionsClass("Type", "System", "mscorlib");
@@ -338,16 +411,181 @@ static void *MotionsNewList(void *elemCls) {
     void *classes[1] = { elemCls };
     void *listCls = [IL2CppBridge inflateGenericClass:listDef withClasses:classes count:1];
     if (!listCls) return NULL;
-    void *list = [IL2CppBridge newObjectForClass:listCls];
-    const void *ctor = [IL2CppBridge methodOnClass:listCls name:".ctor" argCount:0];
-    if (!list || !ctor) return NULL;
-    void *exception = NULL;
-    [IL2CppBridge invokeMethod:ctor onInstance:list args:NULL outException:&exception];
-    return exception ?
-NULL : list;
+    void *list = MotionsNewObjectClass(listCls);
+    return list;
 }
 
-static void *MotionsBuildTimeline(NSString *name, double duration) {
+static void *MotionsCreateTrack(void *timeline, void *timelineCls, void *trackCls, void *typeCls, NSString *trackName, int *outError) {
+    if (outError) *outError = 0;
+    const void *createTrack = MotionsFindMethod(timelineCls, "CreateTrack", 3, NULL);
+    void *trackType = MotionsTypeOf(trackCls);
+    void *nameStr = [IL2CppBridge il2CppStringFromNSString:trackName ?: @""];
+    if (!createTrack || !trackType || !nameStr) {
+        if (outError) *outError = 1;
+        return NULL;
+    }
+    void *args[] = { trackType, NULL, nameStr };
+    void *exception = NULL;
+    void *track = [IL2CppBridge invokeMethod:createTrack onInstance:timeline args:args outException:&exception];
+    if (exception || !track) {
+        if (outError) *outError = 2;
+        return NULL;
+    }
+    return track;
+}
+
+static void *MotionsAddMarker(void *track, void *trackCls, void *typeCls, void *markerCls, double time) {
+    if (!track || !trackCls || !markerCls) return NULL;
+    const void *createMarker = MotionsFindMethod(trackCls, "CreateMarker", 2, typeCls);
+    void *markerType = MotionsTypeOf(markerCls);
+    if (!createMarker || !markerType) return NULL;
+    void *args[] = { markerType, &time };
+    void *exception = NULL;
+    void *marker = [IL2CppBridge invokeMethod:createMarker onInstance:track args:args outException:&exception];
+    if (exception) return NULL;
+    return marker;
+}
+
+static void *MotionsAddClip(void *track, void *trackCls, void *typeCls, void *clipCls, double start, double duration) {
+    if (!track || !trackCls || !clipCls) return NULL;
+    const void *createClip = MotionsFindMethod(trackCls, "CreateClip", 1, typeCls);
+    void *clipType = MotionsTypeOf(clipCls);
+    if (!createClip || !clipType) return NULL;
+    void *args[] = { clipType };
+    void *exception = NULL;
+    void *clip = [IL2CppBridge invokeMethod:createClip onInstance:track args:args outException:&exception];
+    if (exception || !clip) return NULL;
+    void *clipClsInstance = [IL2CppBridge classOfInstance:clip];
+    const void *setStart = MotionsFindMethod(clipClsInstance, "set_start", 1, NULL);
+    const void *setDuration = MotionsFindMethod(clipClsInstance, "set_duration", 1, NULL);
+    if (setStart) {
+        void *startArg[] = { &start };
+        [IL2CppBridge invokeMethod:setStart onInstance:clip args:startArg outException:NULL];
+    }
+    if (setDuration) {
+        void *durArg[] = { &duration };
+        [IL2CppBridge invokeMethod:setDuration onInstance:clip args:durArg outException:NULL];
+    }
+    return clip;
+}
+
+static void MotionsSetEase(void *obj, void *klass, const char *fieldName, NSString *easingType) {
+    if (![easingType isKindOfClass:NSString.class] || easingType.length == 0 || [easingType isEqualToString:@"Unset"]) return;
+    int32_t ease = 0;
+    if (MotionsEnumValue("Ease", easingType, &ease)) MotionsSetInt(obj, klass, fieldName, ease);
+}
+
+static void MotionsAddPhaseMarker(void *track, void *trackCls, void *typeCls, NSDictionary *phase, double time) {
+    NSString *type = MotionsString(phase, @"type", @"");
+    if ([type isEqualToString:@"Relative"] || [type isEqualToString:@"MoveEnemy"]) {
+        void *markerCls = MotionsClass("SkillGiveTiming_TweenMove_Relative", "", "Assembly-CSharp");
+        void *infoCls = MotionsClass("TweenMoveInfo_Relative", "", "Assembly-CSharp");
+        if (!markerCls || !infoCls) return;
+        void *marker = MotionsAddMarker(track, trackCls, typeCls, markerCls, time);
+        if (!marker) return;
+        if ([type isEqualToString:@"MoveEnemy"]) {
+            const void *setName = MotionsFindMethod([IL2CppBridge classOfInstance:marker], "set_name", 1, NULL);
+            if (setName) {
+                void *nameStr = [IL2CppBridge il2CppStringFromNSString:@"MoveEnemy"];
+                void *nameArgs[] = { nameStr };
+                [IL2CppBridge invokeMethod:setName onInstance:marker args:nameArgs outException:NULL];
+            }
+        }
+        void *info = MotionsNewObjectClass(infoCls);
+        if (!info) return;
+        MotionsVector move = MotionsVectorFromJSON(phase[@"move"]);
+        MotionsSetField(info, infoCls, @"movePos", &move);
+        float phaseDuration = MotionsFloat(phase, @"duration", 0);
+        MotionsSetFloat(info, infoCls, @"duration", phaseDuration != 0 ?
+phaseDuration : 0.066f);
+        MotionsSetBool(info, infoCls, @"isRefreshDir", MotionsBool(phase, @"isRefreshDir", NO));
+        MotionsSetEase(info, infoCls, @"ease", phase[@"easingType"]);
+        MotionsSetField(marker, [IL2CppBridge classOfInstance:marker], @"moveInfo", &info);
+        return;
+    }
+    if ([type isEqualToString:@"ToTarget"] || [type isEqualToString:@"ToTargetWide"]) {
+        BOOL wide = [type isEqualToString:@"ToTargetWide"];
+        void *markerCls = MotionsClass(wide ?
+"SkillGiveTiming_TweenMove_ToTarget_Wide" : "SkillGiveTiming_TweenMove_ToTarget", "", "Assembly-CSharp");
+        void *infoCls = MotionsClass("TweenMoveInfo_ToTarget", "", "Assembly-CSharp");
+        if (!markerCls || !infoCls) return;
+        void *marker = MotionsAddMarker(track, trackCls, typeCls, markerCls, time);
+        if (!marker) return;
+        void *info = MotionsNewObjectClass(infoCls);
+        if (!info) return;
+        MotionsVector move = MotionsVectorFromJSON(phase[@"move"]);
+        MotionsSetFloat(info, infoCls, @"arriveRadius", move.x);
+        float phaseDuration = MotionsFloat(phase, @"duration", 0);
+        MotionsSetFloat(info, infoCls, @"duration", phaseDuration != 0 ?
+phaseDuration : 0.066f);
+        MotionsSetBool(info, infoCls, @"isInclude_attakcerRadius", MotionsBool(phase, @"attackerRadius", NO));
+        MotionsSetBool(info, infoCls, @"isInclude_targetRadius", MotionsBool(phase, @"targetRadius", NO));
+        MotionsSetEase(info, infoCls, @"ease", phase[@"easingType"]);
+        MotionsSetField(marker, [IL2CppBridge classOfInstance:marker], @"moveInfo", &info);
+        if (wide) {
+            void *wideCls = MotionsClass("TweenMoveInfo_ToTarget_Wide", "", "Assembly-CSharp");
+            void *wideInfo = MotionsNewObjectClass(wideCls);
+            if (wideInfo) {
+                MotionsSetField(wideInfo, wideCls, @"arriveRadius_Vector", &move);
+                MotionsSetField(marker, [IL2CppBridge classOfInstance:marker], @"moveInfo_wide", &wideInfo);
+            }
+        }
+        return;
+    }
+    if ([type isEqualToString:@"GiveDamage"]) {
+        void *markerCls = MotionsClass("SkillGiveTiming_GiveDamage", "", "Assembly-CSharp");
+        if (!markerCls) return;
+        void *marker = MotionsAddMarker(track, trackCls, typeCls, markerCls, time);
+        if (!marker) return;
+        void *markerInstanceCls = [IL2CppBridge classOfInstance:marker];
+        float ratio = MotionsFloat(phase, @"damageRatio", 0);
+        MotionsSetFloat(marker, markerInstanceCls, @"ratios", ratio > 0 ?
+ratio : 1.0f);
+
+        NSDictionary *damage = [phase[@"damage"] isKindOfClass:NSDictionary.class] ?
+phase[@"damage"] : nil;
+        void *dmgCls = MotionsClass("OnGiveDamageInfo", "", "Assembly-CSharp");
+        void *dmg = MotionsNewObjectClass(dmgCls);
+        if (dmg) {
+            MotionsSetInt(dmg, dmgCls, @"multiHit", damage ?
+MotionsInt(damage, @"multiHit", 1) : 1);
+            MotionsSetBool(dmg, dmgCls, @"isUpAttack", damage ?
+MotionsBool(damage, @"isUpAttack", YES) : NO);
+            MotionsSetFloat(dmg, dmgCls, @"multiHitDuration", damage ?
+MotionsFloat(damage, @"multiHitDuration", 0) : 0);
+            MotionsSetField(marker, markerInstanceCls, @"info", &dmg);
+        }
+
+        void *sturnCls = MotionsClass("OnGiveSturnInfo", "", "Assembly-CSharp");
+        void *sturn = MotionsNewObjectClass(sturnCls);
+        if (sturn) {
+            NSDictionary *sd = [phase[@"sturn"] isKindOfClass:NSDictionary.class] ?
+phase[@"sturn"] : nil;
+            if (!sd) {
+                MotionsSetInt(sturn, sturnCls, @"sturnType", 2);
+                MotionsSetInt(sturn, sturnCls, @"sturnDir", 3);
+                MotionsSetInt(sturn, sturnCls, @"sturnTiming", 3);
+                MotionsSetFloat(sturn, sturnCls, @"forcePower", 5.0f);
+                MotionsSetFloat(sturn, sturnCls, @"randomPower", 5.0f);
+            } else {
+                int32_t enumValue = 2;
+                if (MotionsEnumValue("STURN_TYPE", MotionsString(sd, @"sturnType", @"KNOCKBACK"), &enumValue)) MotionsSetInt(sturn, sturnCls, @"sturnType", enumValue);
+                enumValue = 3;
+                if (MotionsEnumValue("STURN_DIR", MotionsString(sd, @"sturnDir", @"DIR_TOTARGET"), &enumValue)) MotionsSetInt(sturn, sturnCls, @"sturnDir", enumValue);
+                enumValue = 3;
+                if (MotionsEnumValue("STURN_TIMING", MotionsString(sd, @"sturnTiming", @"ALL"), &enumValue)) MotionsSetInt(sturn, sturnCls, @"sturnTiming", enumValue);
+                MotionsSetFloat(sturn, sturnCls, @"forcePower", MotionsFloat(sd, @"forcePower", 5.0f));
+                MotionsSetFloat(sturn, sturnCls, @"randomPower", MotionsFloat(sd, @"randomPower", 5.0f));
+                MotionsSetFloat(sturn, sturnCls, @"airborneAngle", MotionsFloat(sd, @"airborneAngle", 0));
+                MotionsSetBool(sturn, sturnCls, @"isRotateTarget", MotionsBool(sd, @"isRotateTarget", NO));
+                MotionsSetFloat(sturn, sturnCls, @"targetRotateAngle", MotionsFloat(sd, @"targetRotateAngle", 0));
+            }
+            MotionsSetField(marker, markerInstanceCls, @"sturnInfo", &sturn);
+        }
+    }
+}
+
+static void *MotionsBuildTimeline(NSString *name, NSDictionary *coin) {
     void *timelineCls = MotionsClass("TimelineAsset", "UnityEngine.Timeline", "Unity.Timeline");
     void *soCls = MotionsClass("ScriptableObject", "UnityEngine", "UnityEngine.CoreModule");
     void *typeCls = MotionsClass("Type", "System", "mscorlib");
@@ -359,17 +597,12 @@ static void *MotionsBuildTimeline(NSString *name, double duration) {
         return NULL;
     }
     const void *createInstance = [IL2CppBridge methodOnClass:soCls name:"CreateInstance" argCount:1 param0ClassIs:typeCls];
-    const void *createTrack = [IL2CppBridge methodOnClass:timelineCls name:"CreateTrack" argCount:3];
-    const void *createClip = [IL2CppBridge methodOnClass:trackCls name:"CreateClip" argCount:1 param0ClassIs:typeCls];
-    if (!createInstance || !createTrack || !createClip) {
+    if (!createInstance) {
         MLog(@"timeline methods unavailable");
         return NULL;
     }
     void *timelineType = MotionsTypeOf(timelineCls);
-    void *animTrackType = MotionsTypeOf(animTrackCls);
-    void *animAssetType = MotionsTypeOf(animAssetCls);
-    if (!timelineType || !animTrackType || !animAssetType) return NULL;
-
+    if (!timelineType) return NULL;
     void *exception = NULL;
     void *typeArg[] = { timelineType };
     void *timeline = [IL2CppBridge invokeMethod:createInstance onInstance:NULL args:typeArg outException:&exception];
@@ -378,43 +611,81 @@ static void *MotionsBuildTimeline(NSString *name, double duration) {
         return NULL;
     }
 
-    void *trackArgs[] = { animTrackType, NULL, [IL2CppBridge il2CppStringFromNSString:@"Animation Track 0"] };
-    exception = NULL;
-    void *track = [IL2CppBridge invokeMethod:createTrack onInstance:timeline args:trackArgs outException:&exception];
-    if (!track || exception) {
-        MLog(@"AnimationTrack creation failed");
-        return timeline;
+    double duration = MotionsDouble(coin, @"totalDuration", 0);
+    if (duration <= 0) duration = 1.0;
+
+    int trackError = 0;
+    void *animTrack = MotionsCreateTrack(timeline, timelineCls, animTrackCls, typeCls, @"Animation Track 0", &trackError);
+    if (animTrack) MotionsAddClip(animTrack, trackCls, typeCls, animAssetCls, 0.0, duration);
+
+    NSArray *hitCheckers = MotionsCoinArray(@"hitCheckers", coin);
+    NSArray *shakes = MotionsCoinArray(@"shakes", coin);
+    void *appearanceTrackCls = MotionsClass("CharacterAppearanceTimelineTrack", "", "Assembly-CSharp");
+    void *hitMarkerCls = MotionsClass("CharacterAppearanceMarker_HitCheaker", "", "Assembly-CSharp");
+    void *hitInfoCls = MotionsClass("HitCheakerInfo", "", "Assembly-CSharp");
+    void *shakeMarkerCls = MotionsClass("CharacterAppearanceMarker_CameraShaker", "", "Assembly-CSharp");
+    if (appearanceTrackCls && (hitCheckers.count || shakes.count)) {
+        void *appearanceTrack = MotionsCreateTrack(timeline, timelineCls, appearanceTrackCls, typeCls, @"Appearance Track", &trackError);
+        if (appearanceTrack) {
+            for (NSDictionary *hc in hitCheckers) {
+                if (![hc isKindOfClass:NSDictionary.class]) continue;
+                double time = duration * MotionsDouble(hc, @"time", 0);
+                void *marker = MotionsAddMarker(appearanceTrack, trackCls, typeCls, hitMarkerCls, time);
+                if (!marker || !hitInfoCls) continue;
+                void *info = MotionsNewObjectClass(hitInfoCls);
+                if (!info) continue;
+                MotionsSetFloat(info, hitInfoCls, @"isNextMotionCoinDelay", MotionsFloat(hc, @"isNextMotionCoinDelay", 0));
+                MotionsSetBool(info, hitInfoCls, @"isCanNextMotion", NO);
+                MotionsSetField(marker, [IL2CppBridge classOfInstance:marker], @"hitCheakerInfo", &info);
+            }
+            for (NSDictionary *sh in shakes) {
+                if (![sh isKindOfClass:NSDictionary.class]) continue;
+                double time = duration * MotionsDouble(sh, @"start", 0);
+                void *marker = MotionsAddMarker(appearanceTrack, trackCls, typeCls, shakeMarkerCls, time);
+                if (!marker) continue;
+                void *mcls = [IL2CppBridge classOfInstance:marker];
+                MotionsSetFloat(marker, mcls, @"duration", MotionsFloat(sh, @"duration", 0));
+                MotionsSetFloat(marker, mcls, @"strength", MotionsFloat(sh, @"strength", 0.25f));
+                MotionsSetInt(marker, mcls, @"vibrato", MotionsInt(sh, @"vibrato", 120));
+                MotionsSetFloat(marker, mcls, @"randomness", MotionsFloat(sh, @"randomness", 90));
+                MotionsSetBool(marker, mcls, @"fadeOut", MotionsBool(sh, @"fadeOut", YES));
+            }
+        }
     }
 
-    exception = NULL;
-    void *clipArg[] = { animAssetType };
-    void *clip = [IL2CppBridge invokeMethod:createClip onInstance:track args:clipArg outException:&exception];
-    if (clip && !exception) {
-        void *clipCls = [IL2CppBridge classOfInstance:clip];
-        const void *setStart = [IL2CppBridge methodOnClass:clipCls name:"set_start" argCount:1];
-        const void *setDuration = [IL2CppBridge methodOnClass:clipCls name:"set_duration" argCount:1];
-        double start = 0.0;
-        double dur = duration > 0.0 ? duration : 1.0;
-        void *startArg[] = { &start };
-        void *durArg[] = { &dur };
-        exception = NULL;
-        if (setStart) [IL2CppBridge invokeMethod:setStart onInstance:clip args:startArg outException:&exception];
-        if (setDuration) [IL2CppBridge invokeMethod:setDuration onInstance:clip args:durArg outException:&exception];
+    NSArray *phases = MotionsCoinArray(@"phases", coin);
+    void *skillTrackCls = MotionsClass("SkillGiveTimingTrack", "", "Assembly-CSharp");
+    if (skillTrackCls && phases.count) {
+        void *skillTrack = MotionsCreateTrack(timeline, timelineCls, skillTrackCls, typeCls, @"Skill Timing Track", &trackError);
+        if (skillTrack) {
+            for (NSDictionary *phase in phases) {
+                if (![phase isKindOfClass:NSDictionary.class]) continue;
+                int32_t steps = MotionsInt(phase, @"steps", 1);
+                if (steps < 1) steps = 1;
+                double start = MotionsDouble(phase, @"start", 0);
+                double end = MotionsDouble(phase, @"end", 0);
+                for (int32_t step = 0; step < steps; step++) {
+                    double fraction = steps == 1 ?
+0.0 : (double)step / (double)(steps - 1);
+                    double time = duration * (start + (end - start) * fraction);
+                    MotionsAddPhaseMarker(skillTrack, trackCls, typeCls, phase, time);
+                }
+            }
+        }
     }
 
     int32_t durationMode = 1;
-    double fixedDuration = duration > 0.0 ? duration : 1.0;
-    const void *setDurationMode = [IL2CppBridge methodOnClass:timelineCls name:"set_durationMode" argCount:1];
-    const void *setFixedDuration = [IL2CppBridge methodOnClass:timelineCls name:"set_fixedDuration" argCount:1];
+    const void *setDurationMode = MotionsFindMethod(timelineCls, "set_durationMode", 1, NULL);
     if (setDurationMode) {
         void *modeArg[] = { &durationMode };
         [IL2CppBridge invokeMethod:setDurationMode onInstance:timeline args:modeArg outException:NULL];
     }
+    const void *setFixedDuration = MotionsFindMethod(timelineCls, "set_fixedDuration", 1, NULL);
     if (setFixedDuration) {
-        void *durArg[] = { &fixedDuration };
+        void *durArg[] = { &duration };
         [IL2CppBridge invokeMethod:setFixedDuration onInstance:timeline args:durArg outException:NULL];
     }
-    const void *setName = [IL2CppBridge methodOnClass:timelineCls name:"set_name" argCount:1];
+    const void *setName = MotionsFindMethod(timelineCls, "set_name", 1, NULL);
     if (setName) {
         void *nameStr = [IL2CppBridge il2CppStringFromNSString:name];
         void *nameArg[] = { nameStr };
@@ -440,22 +711,21 @@ static void MotionsAttachCustomMotion(void *appearance, NSString *appearanceID) 
         }
         NSDictionary *spec = specs[detail];
         NSDictionary *firstCoin = [spec[@"coins"] firstObject];
-        double duration = firstCoin ?
-[firstCoin[@"totalDuration"] doubleValue] : 1.0;
+        if (![firstCoin isKindOfClass:NSDictionary.class]) firstCoin = @{};
         NSString *timelineName = [NSString stringWithFormat:@"Custom_Created_%@_Coin_0", detail];
-        void *timeline = MotionsBuildTimeline(timelineName, duration);
+        void *timeline = MotionsBuildTimeline(timelineName, firstCoin);
         if (!timeline) continue;
         void *timelines = MotionsNewList(timelineCls);
         if (!timelines) continue;
         void *listCls = [IL2CppBridge classOfInstance:timelines];
-        const void *add = [IL2CppBridge methodOnClass:listCls name:"Add" argCount:1];
+        const void *add = MotionsFindMethod(listCls, "Add", 1, NULL);
         if (!add) continue;
         void *addArgs[] = { timeline };
         void *exception = NULL;
         [IL2CppBridge invokeMethod:add onInstance:timelines args:addArgs outException:&exception];
         if (exception) continue;
         void *appearanceCls = [IL2CppBridge classOfInstance:appearance];
-        const void *addMotion = [IL2CppBridge methodOnClass:appearanceCls name:"AddMotion" argCount:3];
+        const void *addMotion = MotionsFindMethod(appearanceCls, "AddMotion", 3, NULL);
         if (!addMotion) {
             MLog(@"SD.CharacterAppearance.AddMotion not found");
             return;
