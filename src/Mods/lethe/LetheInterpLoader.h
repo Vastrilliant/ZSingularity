@@ -16,6 +16,7 @@ typedef void (^ZSLetheDllUpdateCompletion)(NSArray<NSDictionary *> * _Nullable u
 + (BOOL)jitAutoEnable;
 + (void)setJitAutoEnable:(BOOL)enabled;
 + (BOOL)acquireJit;
++ (void)acquireJitWithCompletion:(void (^)(BOOL acquired))completion;
 + (void)startJitIfNeeded;
 + (NSString *)jitLastError;
 + (BOOL)loadStaticDlls;

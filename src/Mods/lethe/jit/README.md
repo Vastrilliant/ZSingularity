@@ -1,4 +1,4 @@
-# Madeira JIT helper (vendored)
+# Madeira JIT helper (vendored / adapted)
 
 Upstream: https://github.com/willfaust/madeira
 Commit: d7b30a32968c794f43ca5c8e3c249404b272703e
@@ -9,9 +9,25 @@ License: GPL-3.0-or-later (Madeira Converter Exception)
   `ZSingularity.dylib` as the `__DATA,__zsjit` section.
 - `JITAllocator.h`, `JITAllocator.c`: Madeira's JIT region allocator and
   `jit26_prepare_region` / `jit_install_trap_handler` reference implementation.
+- `appex/ZSJitHelper.swift`, `appex/Info.plist`: JIT helper app extension
+  adapted from Madeira's `MadeiraJITHelper.swift` and `JITBuiltInMessages.swift`.
+  It links `StikJIT.framework` (fetched from the Madeira repository at the same
+  commit) and forwards `enable` / `prepare` requests to StikJIT, which attaches
+  the debugger and runs `madeira-jit.js` for the current process.
+- `rppairing/MadeiraRPPairing.h`: C interface of Madeira's on-device remote
+  pairing library (`build/rppairing-ios`, linked as `libmadeira_rppairing.a`).
+  The build step compiles it from the Madeira source; `ZSJitHelper.m` resolves
+  its symbols with `dlsym` so the tweak still links if the library is absent.
 
 `src/Mods/lethe/interp/ZsilJit.c` uses the same protocol: it checks
 `CS_DEBUGGED` via `csops`, installs the SIGTRAP fallback handler for
 `brk #0xf00d`, asks the debugger script to turn a probe page executable
-(`x16 = 1`), verifies the page protection, and exposes the
+(`x16 = 1`) or falls back to a direct RWX mapping, and exposes the
 `zsil_jit_is_acquired()` gate that all managed loading waits on.
+
+`src/Mods/lethe/jit/ZSJitHelper.m` talks to the appex through `NSExtension`
+(principal class `ZSJitHelperHandler`, request key `zsjit-request`, response key
+`zsjit-response`), stores the RPPairing file in the Keychain (`ZSJitPairing` /
+`rppairing`), advertises `_remotepairing-pairable-host._tcp` for pairing from
+Settings > Privacy & Security > Developer Mode, and exposes
+`+beginPairingWithCompletion:` / `+enableJitWithCompletion:`.

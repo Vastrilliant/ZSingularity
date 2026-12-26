@@ -229,6 +229,92 @@ jobs:
           rm -f mono/lethe-runtime.zip
           (cd mono/bcl && zip -q -r ../lethe-runtime.zip .)
           ls -l mono/lethe-runtime.zip
+      - name: Build rppairing library
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          if ! command -v cargo >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o rustup-init.sh
+            sh rustup-init.sh -y --profile minimal --default-toolchain stable
+            rm -f rustup-init.sh
+          fi
+          if ! rustup target list --installed | grep -q aarch64-apple-ios; then
+            rustup target add aarch64-apple-ios
+          fi
+          if [[ ! -d madeira-src/.git ]]; then
+            git clone --filter=blob:none --no-checkout https://github.com/willfaust/madeira.git madeira-src
+            git -C madeira-src sparse-checkout init --cone
+            git -C madeira-src sparse-checkout set build/rppairing-ios
+          fi
+          git -C madeira-src checkout d7b30a32968c794f43ca5c8e3c249404b272703e
+          mkdir -p jit
+          if (cd madeira-src/build/rppairing-ios && IPHONEOS_DEPLOYMENT_TARGET=17.0 cargo build --release --locked --target aarch64-apple-ios); then
+            cp madeira-src/build/rppairing-ios/target/aarch64-apple-ios/release/libmadeira_rppairing.a jit/libmadeira_rppairing.a
+            echo "built libmadeira_rppairing.a"
+          else
+            echo "warning: could not build rppairing; on-device pairing will be unavailable"
+            rm -f jit/libmadeira_rppairing.a
+            ar rcs jit/libmadeira_rppairing.a
+          fi
+          ls -l jit/libmadeira_rppairing.a
+
+      - name: Build JIT helper extension
+        run: |
+          set -euo pipefail
+          IOS_SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          JIT_FRAMEWORK="jit/StikJIT.framework"
+          if [[ ! -f "$JIT_FRAMEWORK/StikJIT" ]]; then
+            rm -rf "$JIT_FRAMEWORK"
+            mkdir -p "$JIT_FRAMEWORK/Headers" "$JIT_FRAMEWORK/Modules/StikJIT.swiftmodule"
+            BASE="https://raw.githubusercontent.com/willfaust/madeira/d7b30a32968c794f43ca5c8e3c249404b272703e/app/Frameworks/StikJIT.xcframework/ios-arm64/StikJIT.framework"
+            curl -fsSL --retry 3 --retry-all-errors "$BASE/StikJIT" -o "$JIT_FRAMEWORK/StikJIT"
+            curl -fsSL --retry 3 --retry-all-errors "$BASE/Headers/StikJIT-Swift.h" -o "$JIT_FRAMEWORK/Headers/StikJIT-Swift.h"
+            curl -fsSL --retry 3 --retry-all-errors "$BASE/Modules/module.modulemap" -o "$JIT_FRAMEWORK/Modules/module.modulemap"
+            for f in arm64-apple-ios.swiftinterface arm64-apple-ios.private.swiftinterface arm64-apple-ios.swiftdoc arm64-apple-ios.abi.json; do
+              curl -fsSL --retry 3 --retry-all-errors "$BASE/Modules/StikJIT.swiftmodule/$f" -o "$JIT_FRAMEWORK/Modules/StikJIT.swiftmodule/$f"
+            done
+          fi
+          if [[ ! -f "$JIT_FRAMEWORK/Info.plist" ]]; then
+            /usr/libexec/PlistBuddy \
+              -c 'Add :CFBundleExecutable string StikJIT' \
+              -c 'Add :CFBundleIdentifier string com.zsingularity.StikJIT' \
+              -c 'Add :CFBundleName string StikJIT' \
+              -c 'Add :CFBundlePackageType string FMWK' \
+              -c 'Add :CFBundleInfoDictionaryVersion string 6.0' \
+              -c 'Add :CFBundleShortVersionString string 1.0' \
+              -c 'Add :CFBundleVersion string 1' \
+              -c 'Add :CFBundleSupportedPlatforms array' \
+              -c 'Add :CFBundleSupportedPlatforms:0 string iPhoneOS' \
+              -c 'Add :MinimumOSVersion string 17.4' \
+              "$JIT_FRAMEWORK/Info.plist" >/dev/null
+            plutil -convert binary1 "$JIT_FRAMEWORK/Info.plist"
+          fi
+
+          rm -rf ZSJitHelper.appex ZSJitHelper.appex.zip
+          mkdir -p ZSJitHelper.appex/Frameworks
+          cp src/Mods/lethe/jit/appex/Info.plist ZSJitHelper.appex/Info.plist
+          cp -R "$JIT_FRAMEWORK" ZSJitHelper.appex/Frameworks/StikJIT.framework
+
+          xcrun --sdk iphoneos swiftc \
+            -target arm64-apple-ios17.4 \
+            -sdk "$IOS_SDK" \
+            -swift-version 5 \
+            -parse-as-library \
+            -O \
+            -module-name ZSJitHelper \
+            -F jit \
+            -framework StikJIT \
+            -framework Foundation \
+            -Xlinker -e -Xlinker _NSExtensionMain \
+            -Xlinker -rpath -Xlinker @executable_path/Frameworks \
+            src/Mods/lethe/jit/appex/ZSJitHelper.swift \
+            -o ZSJitHelper.appex/ZSJitHelper
+
+          codesign -f -s - ZSJitHelper.appex/Frameworks/StikJIT.framework
+          codesign -f -s - ZSJitHelper.appex
+          ditto -c -k --keepParent ZSJitHelper.appex ZSJitHelper.appex.zip
+          ls -l ZSJitHelper.appex.zip
+
 
 
 
@@ -303,6 +389,7 @@ jobs:
             src/Mods/lethe/ModularSkillScripts.dll.m \
             src/Mods/lethe/motions.dll.m \
             src/Mods/lethe/LetheInterpLoader.m \
+            src/Mods/lethe/jit/ZSJitHelper.m \
             src/Mods/lethe/interp/ZsilHostBridge.m \
             src/Mods/lethe/interp/zsil_meta.c \
             src/Mods/lethe/interp/zsil_types.c \
@@ -333,6 +420,7 @@ jobs:
             -Wl,-force_load,mono/libSystem.Globalization.Native.a \
             -Wl,-force_load,mono/libSystem.IO.Compression.Native.a \
             -Wl,-force_load,mono/libSystem.Net.Security.Native.a \
+            -Wl,-force_load,jit/libmadeira_rppairing.a \
             -o ZSingularity.dylib
 
       - name: Ad-hoc codesign
@@ -377,7 +465,7 @@ jobs:
           fi
           
           # Create new nightly release
-          gh release create nightly ZSingularity.dylib ZSRamDonor.appex.zip \
+          gh release create nightly ZSingularity.dylib ZSRamDonor.appex.zip ZSJitHelper.appex.zip \
             --repo "$REPO" \
             --title "Nightly build ${{ github.run_number }}" \
             --notes "Automated nightly build ${{ github.run_number }} (commit ${{ github.sha }})." \

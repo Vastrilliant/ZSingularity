@@ -1,0 +1,432 @@
+#import "ZSJitHelper.h"
+#import "ZTweakLog.h"
+
+#import <Security/Security.h>
+#import <arpa/inet.h>
+#import <dlfcn.h>
+#import <mach-o/dyld.h>
+#import <mach-o/getsect.h>
+#import <objc/message.h>
+#import <stdint.h>
+#import <string.h>
+#import <unistd.h>
+
+#include <dns_sd.h>
+
+NSNotificationName const ZSJitPairingDidChangeNotification = @"ZSJitPairingDidChange";
+
+static NSString * const kKeychainService = @"ZSJitPairing";
+static NSString * const kKeychainAccount = @"rppairing";
+static NSString * const kRequestKey = @"zsjit-request";
+static NSString * const kResponseKey = @"zsjit-response";
+
+@interface NSExtension : NSObject
+@property (nonatomic, strong, readwrite) NSArray *preferredLanguages;
++ (instancetype)extensionWithIdentifier:(NSString *)identifier error:(NSError **)error;
+- (void)beginExtensionRequestWithInputItems:(NSArray *)items completion:(void (^)(NSUUID *))callback;
+- (int)pidForRequestIdentifier:(NSUUID *)identifier;
+- (void)setRequestCompletionBlock:(void (^)(NSUUID *uuid, NSArray *items))block;
+- (void)setRequestCancellationBlock:(void (^)(NSUUID *uuid, NSError *error))block;
+- (void)setRequestInterruptionBlock:(void (^)(NSUUID *uuid))block;
+@end
+
+typedef struct MadeiraRPPairing MadeiraRPPairing;
+typedef void (*MadeiraRPPairingPinCallback)(const char *pin, void *context);
+
+static MadeiraRPPairing *(*gRPPairingNew)(const char *name, char **error);
+static uint16_t (*gRPPairingPort)(const MadeiraRPPairing *session);
+static const char *(*gRPPairingServiceName)(const MadeiraRPPairing *session);
+static size_t (*gRPPairingTxtCount)(const MadeiraRPPairing *session);
+static const char *(*gRPPairingTxtKey)(const MadeiraRPPairing *session, size_t index);
+static const char *(*gRPPairingTxtValue)(const MadeiraRPPairing *session, size_t index);
+static int32_t (*gRPPairingAccept)(const MadeiraRPPairing *session, MadeiraRPPairingPinCallback pin_callback, void *pin_context, uint8_t **out_plist, size_t *out_len, char **out_device_name, char **error);
+static void (*gRPPairingCancel)(const MadeiraRPPairing *session);
+static void (*gRPPairingFree)(MadeiraRPPairing *session);
+static void (*gRPPairingBytesFree)(uint8_t *bytes, size_t len);
+static void (*gRPPairingStringFree)(char *string);
+
+static DNSServiceErrorType (*gDNSServiceRegister)(DNSServiceRef *, DNSServiceFlags, uint32_t, const char *, const char *, const char *, const char *, uint16_t, uint16_t, const void *, DNSServiceRegisterReply, void *);
+static DNSServiceErrorType (*gDNSServiceSetDispatchQueue)(DNSServiceRef, dispatch_queue_t);
+static void (*gDNSServiceRefDeallocate)(DNSServiceRef);
+static void (*gTXTRecordCreate)(TXTRecordRef *, uint16_t, void *);
+static DNSServiceErrorType (*gTXTRecordSetValue)(TXTRecordRef *, const char *, uint8_t, const void *);
+static uint16_t (*gTXTRecordGetLength)(const TXTRecordRef *);
+static const void *(*gTXTRecordGetBytesPtr)(const TXTRecordRef *);
+static void (*gTXTRecordDeallocate)(TXTRecordRef *);
+
+static MadeiraRPPairing *gPairingSession;
+static DNSServiceRef gPairingRegistration;
+static BOOL gPairingActive;
+static NSString *gPairingPin;
+
+static void ZSJitScriptAnchor(void) {
+}
+
+static void ZSLoadRPPairing(void) {
+    if (gRPPairingNew) return;
+    gRPPairingNew = (__typeof__(gRPPairingNew))dlsym(RTLD_DEFAULT, "madeira_rppairing_new");
+    gRPPairingPort = (__typeof__(gRPPairingPort))dlsym(RTLD_DEFAULT, "madeira_rppairing_port");
+    gRPPairingServiceName = (__typeof__(gRPPairingServiceName))dlsym(RTLD_DEFAULT, "madeira_rppairing_service_name");
+    gRPPairingTxtCount = (__typeof__(gRPPairingTxtCount))dlsym(RTLD_DEFAULT, "madeira_rppairing_txt_count");
+    gRPPairingTxtKey = (__typeof__(gRPPairingTxtKey))dlsym(RTLD_DEFAULT, "madeira_rppairing_txt_key");
+    gRPPairingTxtValue = (__typeof__(gRPPairingTxtValue))dlsym(RTLD_DEFAULT, "madeira_rppairing_txt_value");
+    gRPPairingAccept = (__typeof__(gRPPairingAccept))dlsym(RTLD_DEFAULT, "madeira_rppairing_accept");
+    gRPPairingCancel = (__typeof__(gRPPairingCancel))dlsym(RTLD_DEFAULT, "madeira_rppairing_cancel");
+    gRPPairingFree = (__typeof__(gRPPairingFree))dlsym(RTLD_DEFAULT, "madeira_rppairing_free");
+    gRPPairingBytesFree = (__typeof__(gRPPairingBytesFree))dlsym(RTLD_DEFAULT, "madeira_rppairing_bytes_free");
+    gRPPairingStringFree = (__typeof__(gRPPairingStringFree))dlsym(RTLD_DEFAULT, "madeira_rppairing_string_free");
+}
+
+static void ZSLoadDnsSd(void) {
+    if (gDNSServiceRegister) return;
+    gDNSServiceRegister = (__typeof__(gDNSServiceRegister))dlsym(RTLD_DEFAULT, "DNSServiceRegister");
+    gDNSServiceSetDispatchQueue = (__typeof__(gDNSServiceSetDispatchQueue))dlsym(RTLD_DEFAULT, "DNSServiceSetDispatchQueue");
+    gDNSServiceRefDeallocate = (__typeof__(gDNSServiceRefDeallocate))dlsym(RTLD_DEFAULT, "DNSServiceRefDeallocate");
+    gTXTRecordCreate = (__typeof__(gTXTRecordCreate))dlsym(RTLD_DEFAULT, "TXTRecordCreate");
+    gTXTRecordSetValue = (__typeof__(gTXTRecordSetValue))dlsym(RTLD_DEFAULT, "TXTRecordSetValue");
+    gTXTRecordGetLength = (__typeof__(gTXTRecordGetLength))dlsym(RTLD_DEFAULT, "TXTRecordGetLength");
+    gTXTRecordGetBytesPtr = (__typeof__(gTXTRecordGetBytesPtr))dlsym(RTLD_DEFAULT, "TXTRecordGetBytesPtr");
+    gTXTRecordDeallocate = (__typeof__(gTXTRecordDeallocate))dlsym(RTLD_DEFAULT, "TXTRecordDeallocate");
+}
+
+static void ZSJitPinCallback(const char *pin, void *context) {
+    (void)context;
+    if (!pin) return;
+    NSString *code = [NSString stringWithUTF8String:pin];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        gPairingPin = code;
+        ZLog(@"[ZSJitHelper] pairing code: %@", code);
+        [NSNotificationCenter.defaultCenter postNotificationName:ZSJitPairingDidChangeNotification object:nil];
+    });
+}
+
+@implementation ZSJitHelper
+
++ (NSArray<NSString *> *)discoveredHelperBundleIdentifiers {
+    NSMutableArray<NSBundle *> *hosts = [NSMutableArray array];
+    SEL liveContainerSelector = NSSelectorFromString(@"lcMainBundle");
+    if ([NSUserDefaults respondsToSelector:liveContainerSelector]) {
+        id liveContainerBundle = ((id (*)(id, SEL))objc_msgSend)(NSUserDefaults.class, liveContainerSelector);
+        if ([liveContainerBundle isKindOfClass:NSBundle.class] && liveContainerBundle != NSBundle.mainBundle) {
+            [hosts addObject:liveContainerBundle];
+        }
+    }
+    [hosts addObject:NSBundle.mainBundle];
+    NSMutableArray<NSString *> *found = [NSMutableArray array];
+    for (NSBundle *host in hosts) {
+        NSURL *plugIns = host.builtInPlugInsURL;
+        NSArray<NSURL *> *contents = plugIns
+            ? [NSFileManager.defaultManager contentsOfDirectoryAtURL:plugIns includingPropertiesForKeys:nil options:0 error:nil]
+            : nil;
+        for (NSURL *url in contents) {
+            if (![url.pathExtension isEqualToString:@"appex"]) continue;
+            NSBundle *bundle = [NSBundle bundleWithURL:url];
+            NSString *principal = bundle.infoDictionary[@"NSExtension"][@"NSExtensionPrincipalClass"];
+            NSString *bundleID = bundle.bundleIdentifier;
+            if ([principal isEqualToString:@"ZSJitHelperHandler"] && bundleID.length > 0 && ![found containsObject:bundleID]) {
+                [found addObject:bundleID];
+            }
+        }
+    }
+    return found;
+}
+
++ (NSArray<NSString *> *)helperBundleIdentifiers {
+    NSMutableArray<NSString *> *found = [[self discoveredHelperBundleIdentifiers] mutableCopy];
+    NSMutableArray<NSBundle *> *hosts = [NSMutableArray array];
+    SEL liveContainerSelector = NSSelectorFromString(@"lcMainBundle");
+    if ([NSUserDefaults respondsToSelector:liveContainerSelector]) {
+        id liveContainerBundle = ((id (*)(id, SEL))objc_msgSend)(NSUserDefaults.class, liveContainerSelector);
+        if ([liveContainerBundle isKindOfClass:NSBundle.class] && liveContainerBundle != NSBundle.mainBundle) {
+            [hosts addObject:liveContainerBundle];
+        }
+    }
+    [hosts addObject:NSBundle.mainBundle];
+    for (NSBundle *host in hosts) {
+        NSString *hostID = host.bundleIdentifier;
+        if (hostID.length == 0) continue;
+        NSString *derived = [hostID stringByAppendingString:@".ZSJitHelper"];
+        if (![found containsObject:derived]) [found addObject:derived];
+    }
+    return found;
+}
+
++ (BOOL)helperAvailable {
+    return [self discoveredHelperBundleIdentifiers].count > 0;
+}
+
++ (BOOL)pairingAvailable {
+    ZSLoadRPPairing();
+    return gRPPairingNew != NULL && gRPPairingAccept != NULL;
+}
+
++ (NSDictionary *)keychainQuery {
+    return @{(__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
+             (__bridge id)kSecAttrService: kKeychainService,
+             (__bridge id)kSecAttrAccount: kKeychainAccount};
+}
+
++ (NSData *)pairingData {
+    NSMutableDictionary *query = [[self keychainQuery] mutableCopy];
+    query[(__bridge id)kSecReturnData] = @YES;
+    query[(__bridge id)kSecMatchLimit] = (__bridge id)kSecMatchLimitOne;
+    CFTypeRef result = NULL;
+    OSStatus status = SecItemCopyMatching((__bridge CFDictionaryRef)query, &result);
+    if (status != errSecSuccess || !result) return nil;
+    NSData *data = (__bridge_transfer NSData *)result;
+    return data.length > 0 ? data : nil;
+}
+
++ (BOOL)hasPairing {
+    return [self pairingData] != nil;
+}
+
++ (BOOL)storePairingData:(NSData *)data {
+    if (data.length == 0) return NO;
+    NSDictionary *query = [self keychainQuery];
+    SecItemDelete((__bridge CFDictionaryRef)query);
+    NSMutableDictionary *add = [query mutableCopy];
+    add[(__bridge id)kSecValueData] = data;
+    add[(__bridge id)kSecAttrAccessible] = (__bridge id)kSecAttrAccessibleWhenUnlockedThisDeviceOnly;
+    OSStatus status = SecItemAdd((__bridge CFDictionaryRef)add, NULL);
+    if (status != errSecSuccess) {
+        ZLog(@"[ZSJitHelper] could not store pairing data: %d", (int)status);
+        return NO;
+    }
+    [NSNotificationCenter.defaultCenter postNotificationName:ZSJitPairingDidChangeNotification object:nil];
+    return YES;
+}
+
++ (void)clearPairing {
+    SecItemDelete((__bridge CFDictionaryRef)[self keychainQuery]);
+    [NSNotificationCenter.defaultCenter postNotificationName:ZSJitPairingDidChangeNotification object:nil];
+}
+
++ (BOOL)pairingInProgress {
+    return gPairingActive;
+}
+
++ (NSString *)pairingPin {
+    return gPairingPin;
+}
+
++ (NSData *)jitScriptData {
+    Dl_info info;
+    unsigned long size = 0;
+    uint8_t *bytes = NULL;
+    if (dladdr((const void *)&ZSJitScriptAnchor, &info) != 0 && info.dli_fbase) {
+        bytes = getsectiondata((const struct mach_header_64 *)info.dli_fbase, "__DATA", "__zsjit", &size);
+    }
+    if (!bytes || size == 0) return nil;
+    return [NSData dataWithBytes:bytes length:size];
+}
+
++ (void)sendRequest:(NSDictionary *)request completion:(void (^)(NSDictionary *response, NSString *error))completion {
+    NSArray<NSString *> *identifiers = [self helperBundleIdentifiers];
+    if (identifiers.count == 0) {
+        completion(nil, @"JIT helper extension is not installed.");
+        return;
+    }
+    NSData *payload = [NSJSONSerialization dataWithJSONObject:request options:0 error:nil];
+    if (!payload) {
+        completion(nil, @"Could not encode the JIT request.");
+        return;
+    }
+    NSExtension *extension = nil;
+    NSError *extensionError = nil;
+    for (NSString *identifier in identifiers) {
+        extension = [NSExtension extensionWithIdentifier:identifier error:&extensionError];
+        if (extension) break;
+    }
+    if (!extension) {
+        completion(nil, extensionError.localizedDescription ?: @"Could not load the JIT helper extension.");
+        return;
+    }
+    extension.preferredLanguages = @[];
+    NSExtensionItem *item = [NSExtensionItem new];
+    item.userInfo = @{kRequestKey: payload};
+    __block BOOL finished = NO;
+    __block NSExtension *strongExtension = extension;
+    void (^finish)(NSDictionary *, NSString *) = ^(NSDictionary *response, NSString *message) {
+        if (finished) return;
+        finished = YES;
+        strongExtension = nil;
+        completion(response, message);
+    };
+    [extension setRequestCompletionBlock:^(NSUUID *uuid, NSArray *items) {
+        NSData *data = [(NSExtensionItem *)items.firstObject userInfo][kResponseKey];
+        if (![data isKindOfClass:NSData.class]) {
+            finish(nil, @"JIT helper finished without a response.");
+            return;
+        }
+        id json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        if (![json isKindOfClass:NSDictionary.class]) {
+            finish(nil, @"JIT helper returned an invalid response.");
+            return;
+        }
+        NSDictionary *response = json;
+        BOOL success = [response[@"success"] boolValue];
+        NSString *message = [response[@"message"] isKindOfClass:NSString.class] ? response[@"message"] : nil;
+        if (success) finish(response, nil);
+        else finish(nil, message ?: @"JIT helper failed.");
+    }];
+    [extension setRequestCancellationBlock:^(NSUUID *uuid, NSError *cancelError) {
+        finish(nil, cancelError.localizedDescription ?: @"JIT helper request was cancelled.");
+    }];
+    [extension setRequestInterruptionBlock:^(NSUUID *uuid) {
+        finish(nil, @"JIT helper stopped unexpectedly.");
+    }];
+    [extension beginExtensionRequestWithInputItems:@[item] completion:^(NSUUID *uuid) {
+        if (!uuid) {
+            finish(nil, @"JIT helper did not start.");
+            return;
+        }
+        ZLog(@"[ZSJitHelper] helper request started (pid %d)", [extension pidForRequestIdentifier:uuid]);
+    }];
+}
+
++ (void)enableJitWithCompletion:(void (^)(BOOL success, NSString *message))completion {
+    if (!completion) return;
+    NSData *script = [self jitScriptData];
+    if (script.length == 0) {
+        completion(NO, @"The embedded JIT script is missing.");
+        return;
+    }
+    NSData *pairing = [self pairingData];
+    if (pairing.length == 0) {
+        completion(NO, @"No pairing data is stored. Pair with this device first.");
+        return;
+    }
+    NSMutableDictionary *request = [NSMutableDictionary dictionary];
+    request[@"operation"] = @"enable";
+    request[@"targetPID"] = @(getpid());
+    request[@"pairingData"] = [pairing base64EncodedStringWithOptions:0];
+    request[@"scriptBase64"] = [script base64EncodedStringWithOptions:0];
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    NSInteger rsdPort = [defaults integerForKey:@"ZSJitRsdPort"];
+    if (rsdPort > 0 && rsdPort <= 65535) request[@"rsdPort"] = @(rsdPort);
+    ZLog(@"[ZSJitHelper] requesting JIT enable for pid %d", getpid());
+    [self sendRequest:request completion:^(NSDictionary *response, NSString *error) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (error) {
+                ZLog(@"[ZSJitHelper] enable failed: %@", error);
+                completion(NO, error);
+            } else {
+                ZLog(@"[ZSJitHelper] enable finished: %@", response[@"message"] ?: @"");
+                completion(YES, response[@"message"] ?: @"");
+            }
+        });
+    }];
+}
+
++ (BOOL)advertiseSession:(MadeiraRPPairing *)session {
+    ZSLoadDnsSd();
+    if (!gDNSServiceRegister || !gTXTRecordCreate || !gTXTRecordSetValue || !gTXTRecordGetLength || !gTXTRecordGetBytesPtr || !gTXTRecordDeallocate) {
+        ZLog(@"[ZSJitHelper] Bonjour APIs are not available");
+        return NO;
+    }
+    TXTRecordRef txt;
+    gTXTRecordCreate(&txt, 0, NULL);
+    size_t count = gRPPairingTxtCount ? gRPPairingTxtCount(session) : 0;
+    for (size_t i = 0; i < count; i++) {
+        const char *key = gRPPairingTxtKey ? gRPPairingTxtKey(session, i) : NULL;
+        const char *value = gRPPairingTxtValue ? gRPPairingTxtValue(session, i) : NULL;
+        if (!key || !value) continue;
+        size_t len = strlen(value);
+        if (len > 255) len = 255;
+        gTXTRecordSetValue(&txt, key, (uint8_t)len, value);
+    }
+    const char *name = gRPPairingServiceName ? gRPPairingServiceName(session) : "ZSingularity";
+    uint16_t port = gRPPairingPort ? gRPPairingPort(session) : 0;
+    DNSServiceRef ref = NULL;
+    DNSServiceErrorType err = gDNSServiceRegister(&ref, 0, 0, name, "_remotepairing-pairable-host._tcp", NULL, NULL,
+                                                   htons(port), gTXTRecordGetLength(&txt), gTXTRecordGetBytesPtr(&txt),
+                                                   NULL, NULL);
+    gTXTRecordDeallocate(&txt);
+    if (err != 0 || !ref) {
+        ZLog(@"[ZSJitHelper] DNSServiceRegister failed: %d", (int)err);
+        return NO;
+    }
+    if (gDNSServiceSetDispatchQueue) gDNSServiceSetDispatchQueue(ref, dispatch_get_main_queue());
+    gPairingRegistration = ref;
+    return YES;
+}
+
++ (void)stopAdvertising {
+    if (gPairingRegistration && gDNSServiceRefDeallocate) gDNSServiceRefDeallocate(gPairingRegistration);
+    gPairingRegistration = NULL;
+}
+
++ (void)beginPairingWithCompletion:(void (^)(BOOL success, NSString *message))completion {
+    if (!completion) return;
+    ZSLoadRPPairing();
+    if (!gRPPairingNew || !gRPPairingAccept) {
+        completion(NO, @"On-device pairing is not available in this build.");
+        return;
+    }
+    if (gPairingActive) {
+        completion(NO, @"Pairing is already in progress.");
+        return;
+    }
+    gPairingActive = YES;
+    gPairingPin = nil;
+    char *error = NULL;
+    MadeiraRPPairing *session = gRPPairingNew("ZSingularity", &error);
+    if (!session) {
+        NSString *message = error ? [NSString stringWithUTF8String:error] : @"Could not open the pairing port.";
+        if (error && gRPPairingStringFree) gRPPairingStringFree(error);
+        gPairingActive = NO;
+        completion(NO, message);
+        return;
+    }
+    gPairingSession = session;
+    if (![self advertiseSession:session]) {
+        if (gRPPairingFree) gRPPairingFree(session);
+        gPairingSession = NULL;
+        gPairingActive = NO;
+        completion(NO, @"Could not announce this device for pairing.");
+        return;
+    }
+    ZLog(@"[ZSJitHelper] pairing started; open Settings > Privacy & Security > Developer Mode and pair with ZSingularity");
+    [NSNotificationCenter.defaultCenter postNotificationName:ZSJitPairingDidChangeNotification object:nil];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        uint8_t *bytes = NULL;
+        size_t length = 0;
+        char *device = NULL;
+        char *failure = NULL;
+        int32_t status = gRPPairingAccept(session, ZSJitPinCallback, NULL, &bytes, &length, &device, &failure);
+        NSData *data = (status == 0 && bytes && length > 0) ? [NSData dataWithBytes:bytes length:length] : nil;
+        if (gRPPairingBytesFree) gRPPairingBytesFree(bytes, length);
+        NSString *deviceName = device ? [NSString stringWithUTF8String:device] : nil;
+        if (device && gRPPairingStringFree) gRPPairingStringFree(device);
+        NSString *message = failure ? [NSString stringWithUTF8String:failure] : nil;
+        if (failure && gRPPairingStringFree) gRPPairingStringFree(failure);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self stopAdvertising];
+            if (gRPPairingFree) gRPPairingFree(session);
+            gPairingSession = NULL;
+            gPairingActive = NO;
+            gPairingPin = nil;
+            BOOL ok = NO;
+            NSString *result = nil;
+            if (status == 0 && data.length > 0) {
+                ok = [self storePairingData:data];
+                result = ok ? [NSString stringWithFormat:@"Paired with %@.", deviceName ?: @"this device"]
+                            : @"Pairing finished but the pairing file could not be saved.";
+            } else if (status == 2) {
+                result = @"Pairing was cancelled.";
+            } else {
+                result = message.length > 0 ? message : @"Pairing failed.";
+            }
+            ZLog(@"[ZSJitHelper] pairing finished: status=%d %@", status, result);
+            [NSNotificationCenter.defaultCenter postNotificationName:ZSJitPairingDidChangeNotification object:nil];
+            completion(ok, result);
+        });
+    });
+}
+
++ (void)cancelPairing {
+    if (gPairingSession && gRPPairingCancel) gRPPairingCancel(gPairingSession);
+}
+
+@end

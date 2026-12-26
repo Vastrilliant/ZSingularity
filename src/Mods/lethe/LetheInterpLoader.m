@@ -5,6 +5,7 @@
 #import "ZsilHostBridge.h"
 #import "ZsilJit.h"
 #import "ZsilMonoHost.h"
+#import "jit/ZSJitHelper.h"
 #import "zsil_hook.h"
 #import "zsil_internal.h"
 #import "ZTweakLog.h"
@@ -122,13 +123,53 @@ static NSString *LMMD5HexOfFile(NSString *path) {
     return YES;
 }
 
++ (void)enableJitThroughHelperWithCompletion:(void (^)(BOOL))completion {
+    [ZSJitHelper enableJitWithCompletion:^(BOOL success, NSString *message) {
+        if (!success) ZLog(@"[LetheInterp] JIT helper failed: %@", message ?: @"unknown error");
+        completion([self acquireJit]);
+    }];
+}
+
++ (void)acquireJitWithCompletion:(void (^)(BOOL))completion {
+    if (!completion) return;
+    if (zsil_jit_is_acquired()) {
+        completion(YES);
+        return;
+    }
+    if (![ZSJitHelper helperAvailable]) {
+        ZLog(@"[LetheInterp] JIT helper extension is not installed");
+        completion([self acquireJit]);
+        return;
+    }
+    if ([ZSJitHelper hasPairing]) {
+        [self enableJitThroughHelperWithCompletion:completion];
+        return;
+    }
+    if (![ZSJitHelper pairingAvailable]) {
+        ZLog(@"[LetheInterp] JIT pairing is unavailable and no pairing data is stored");
+        completion([self acquireJit]);
+        return;
+    }
+    ZLog(@"[LetheInterp] JIT pairing requested");
+    [ZSJitHelper beginPairingWithCompletion:^(BOOL success, NSString *message) {
+        if (!success) {
+            ZLog(@"[LetheInterp] JIT pairing failed: %@", message ?: @"unknown error");
+            completion(NO);
+            return;
+        }
+        [self enableJitThroughHelperWithCompletion:completion];
+    }];
+}
+
 + (void)startJitIfNeeded {
     if (zsil_jit_is_acquired()) return;
     if (![self jitAutoEnable]) {
         ZLog(@"[LetheInterp] JIT auto-enable is off; waiting for Enable JIT");
         return;
     }
-    [self acquireJit];
+    [self acquireJitWithCompletion:^(BOOL acquired) {
+        ZLog(@"[LetheInterp] startup JIT acquisition %@", acquired ? @"succeeded" : @"failed");
+    }];
 }
 
 + (NSString *)jitLastError {

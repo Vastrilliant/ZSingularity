@@ -2,6 +2,7 @@
 #import "UIInternal.h"
 #import "Lethe.dll.h"
 #import "LetheInterpLoader.h"
+#import "jit/ZSJitHelper.h"
 
 static const CGFloat kZSLetheDeleteWidth = 72;
 static const CGFloat kZSLetheDeleteGap = 8;
@@ -112,6 +113,7 @@ static const CGFloat kZSLetheDeleteGap = 8;
 @interface ZSLetheModsView () <UIDocumentPickerDelegate>
 @property (nonatomic, strong) id observer;
 @property (nonatomic, strong) id jitObserver;
+@property (nonatomic, strong) id pairingObserver;
 @property (nonatomic, strong) UIButton *jitButton;
 @property (nonatomic, strong) UILabel *jitLabel;
 @property (nonatomic, strong) UIButton *updateButton;
@@ -211,6 +213,12 @@ static const CGFloat kZSLetheDeleteGap = 8;
                                                                usingBlock:^(NSNotification *note) {
         [weakSelf refreshJitState];
     }];
+    _pairingObserver = [NSNotificationCenter.defaultCenter addObserverForName:ZSJitPairingDidChangeNotification
+                                                                       object:nil
+                                                                        queue:NSOperationQueue.mainQueue
+                                                                   usingBlock:^(NSNotification *note) {
+        [weakSelf refreshJitState];
+    }];
     [self reload];
     dispatch_async(dispatch_get_main_queue(), ^{
         [weakSelf checkDllUpdates];
@@ -221,14 +229,20 @@ static const CGFloat kZSLetheDeleteGap = 8;
 - (void)dealloc {
     if (_observer) [NSNotificationCenter.defaultCenter removeObserver:_observer];
     if (_jitObserver) [NSNotificationCenter.defaultCenter removeObserver:_jitObserver];
+    if (_pairingObserver) [NSNotificationCenter.defaultCenter removeObserver:_pairingObserver];
 }
 
 - (void)refreshJitState {
     BOOL acquired = [LetheInterpLoader jitAcquired];
     [self.jitButton setTitle:acquired ? @"JIT Enabled" : @"Enable JIT" forState:UIControlStateNormal];
     NSString *error = [LetheInterpLoader jitLastError];
+    NSString *pin = [ZSJitHelper pairingPin];
     if (acquired) {
         self.jitLabel.text = @"JIT: enabled";
+    } else if ([ZSJitHelper pairingInProgress]) {
+        self.jitLabel.text = pin.length > 0
+            ? [NSString stringWithFormat:@"JIT pairing: enter code %@ in Settings > Privacy & Security > Developer Mode > Pair with ZSingularity.", pin]
+            : @"JIT pairing: open Settings > Privacy & Security > Developer Mode and pair with ZSingularity.";
     } else if (error.length > 0) {
         self.jitLabel.text = [NSString stringWithFormat:@"JIT: not enabled (%@)", error];
     } else {
@@ -238,8 +252,15 @@ static const CGFloat kZSLetheDeleteGap = 8;
 
 - (void)enableJitTapped {
     if ([LetheInterpLoader jitAcquired]) return;
-    [LetheInterpLoader acquireJit];
-    [self refreshJitState];
+    self.jitButton.enabled = NO;
+    [self.jitButton setTitle:@"Enabling JIT..." forState:UIControlStateNormal];
+    __weak typeof(self) weakSelf = self;
+    [LetheInterpLoader acquireJitWithCompletion:^(BOOL acquired) {
+        ZSLetheModsView *strongSelf = weakSelf;
+        if (!strongSelf) return;
+        strongSelf.jitButton.enabled = YES;
+        [strongSelf refreshJitState];
+    }];
 }
 
 - (void)checkDllUpdates {
