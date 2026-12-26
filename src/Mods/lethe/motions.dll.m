@@ -1101,7 +1101,8 @@ static void *MotionsCopyClip(void *track, void *trackCls, void *typeCls, void *a
     return clip;
 }
 
-static int MotionsCopyBundleTracks(void *intoTimeline, void *timelineCls, void *trackCls, void *typeCls, void *bundleTimeline) {
+static int MotionsCopyBundleTracks(void *intoTimeline, void *timelineCls, void *trackCls, void *typeCls, void *bundleTimeline, int *outVfxTracks) {
+    if (outVfxTracks) *outVfxTracks = 0;
     if (!intoTimeline || !bundleTimeline) return 0;
     void *timelineInstCls = [IL2CppBridge classOfInstance:bundleTimeline];
     const void *getTracks = MotionsFindMethod(timelineInstCls, "get_flattenedTracks", 0, NULL);
@@ -1111,6 +1112,7 @@ static int MotionsCopyBundleTracks(void *intoTimeline, void *timelineCls, void *
     if (!tracks || exception) return 0;
     uint32_t trackCount = [IL2CppBridge lengthOfArray:tracks];
     int copiedTracks = 0;
+    int copiedVfx = 0;
     for (uint32_t t = 0; t < trackCount; t++) {
         void **trackSlot = (void **)[IL2CppBridge elementAddressOfArray:tracks index:t elementSize:sizeof(void *)];
         if (!trackSlot || !*trackSlot) continue;
@@ -1132,6 +1134,7 @@ static int MotionsCopyBundleTracks(void *intoTimeline, void *timelineCls, void *
         void *newTrack = MotionsCreateTrack(intoTimeline, timelineCls, sourceTrackCls, typeCls, trackName, &trackError);
         if (!newTrack) continue;
         int copiedClips = 0;
+        BOOL trackIsVfx = NO;
         for (uint32_t k = 0; k < clipCount; k++) {
             void **clipSlot = (void **)[IL2CppBridge elementAddressOfArray:clips index:k elementSize:sizeof(void *)];
             if (!clipSlot || !*clipSlot) continue;
@@ -1145,6 +1148,10 @@ static int MotionsCopyBundleTracks(void *intoTimeline, void *timelineCls, void *
             double duration = getDuration ? MotionsBoxedDouble([IL2CppBridge invokeMethod:getDuration onInstance:clip args:NULL outException:NULL]) : 0.0;
             void *asset = getAsset ? [IL2CppBridge invokeMethod:getAsset onInstance:clip args:NULL outException:NULL] : NULL;
             void *displayName = getDisplayName ? [IL2CppBridge invokeMethod:getDisplayName onInstance:clip args:NULL outException:NULL] : NULL;
+            if (asset) {
+                const char *assetClassName = [IL2CppBridge nameOfClass:[IL2CppBridge classOfInstance:asset]];
+                if (assetClassName && strstr(assetClassName, "EffectActivate")) trackIsVfx = YES;
+            }
             void *assetType = NULL;
             if (isAnimation) {
                 void *animAssetCls = MotionsClass("AnimationPlayableAsset", "UnityEngine.Timeline", "Unity.Timeline");
@@ -1156,8 +1163,12 @@ static int MotionsCopyBundleTracks(void *intoTimeline, void *timelineCls, void *
             if (MotionsCopyClip(newTrack, trackCls, typeCls, assetType, isAnimation ?
 NULL : asset, start, duration, displayName)) copiedClips++;
         }
-        if (copiedClips > 0) copiedTracks++;
+        if (copiedClips > 0) {
+            copiedTracks++;
+            if (trackIsVfx) copiedVfx++;
+        }
     }
+    if (outVfxTracks) *outVfxTracks = copiedVfx;
     return copiedTracks;
 }
 
@@ -1291,8 +1302,9 @@ static void *MotionsBuildTimeline(NSString *name, NSDictionary *coin, NSString *
     int copiedTracks = 0;
     void *bundleTimeline = MotionsFindBundleTimeline(appearanceID, detail);
     if (bundleTimeline) {
-        copiedTracks = MotionsCopyBundleTracks(timeline, timelineCls, trackCls, typeCls, bundleTimeline);
-        if (copiedTracks > 0) MLog([NSString stringWithFormat:@"%@/%@: copied %d track(s) from bundle timeline", appearanceID, detail, copiedTracks]);
+        int copiedVfx = 0;
+        copiedTracks = MotionsCopyBundleTracks(timeline, timelineCls, trackCls, typeCls, bundleTimeline, &copiedVfx);
+        if (copiedTracks > 0) MLog([NSString stringWithFormat:@"%@/%@: copied %d track(s) (%d VFX) from bundle timeline", appearanceID, detail, copiedTracks, copiedVfx]);
     }
     if (copiedTracks == 0) {
         void *animTrack = MotionsCreateTrack(timeline, timelineCls, animTrackCls, typeCls, @"Animation Track 0", &trackError);
@@ -1424,6 +1436,23 @@ static void MotionsAttachCustomMotion(void *appearance, NSString *appearanceID) 
         }
     }
     if (attached > 0) MLog([NSString stringWithFormat:@"attached %d custom timeline(s) to %@", attached, appearanceID]);
+    NSArray<NSDictionary *> *props = gProps[appearanceID];
+    if (props.count) {
+        NSUInteger resolved = 0;
+        NSString *vfxDir = gAppearanceVFX[appearanceID] ? gAppearanceVFX[appearanceID].stringByDeletingLastPathComponent : @"";
+        for (NSDictionary *entry in props) {
+            NSString *folder = [entry[@"folder"] isKindOfClass:NSString.class] ? entry[@"folder"] : @"";
+            NSString *prefab = [entry[@"prefab"] isKindOfClass:NSString.class] ? entry[@"prefab"] : @"";
+            BOOL found = NO;
+            if (folder.length && vfxDir.length) {
+                found = [NSFileManager.defaultManager fileExistsAtPath:[vfxDir stringByAppendingPathComponent:folder]];
+            }
+            if (!found && prefab.length) found = YES;
+            if (found) resolved++;
+            else MLog([NSString stringWithFormat:@"[Props] %@: folder '%@' not found, skipping", appearanceID, folder]);
+        }
+        MLog([NSString stringWithFormat:@"[Props] %@: %lu/%lu prop(s) resolved (prop rig playback requires IL2CPP class injection)", appearanceID, (unsigned long)resolved, (unsigned long)props.count]);
+    }
 }
 
 static void MotionsProbeTimelineApi(void) {
