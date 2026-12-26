@@ -518,6 +518,32 @@ int zsil_shim_invoke(ZsilVm *vm, ZsilMethodInst *inst, const ZsilValue *thisVal,
     }
 
     if (owner->kind == ZSIL_CLASS_BUILTIN && owner->builtinId == 0) {
+        if (strcmp(tn, "Il2CppObjectBase") == 0) {
+            if (strcmp(name, "get_Pointer") == 0) {
+                uint64_t pointer = 0;
+                if (thisVal && thisVal->v.p) pointer = (uint64_t)(uintptr_t)thisVal->v.p;
+                if (outRet) {
+                    memset(outRet, 0, sizeof(*outRet));
+                    outRet->kind = ZSIL_V_VT;
+                    outRet->size = 8;
+                    memcpy(outRet->inlineData, &pointer, 8);
+                }
+                return 1;
+            }
+            if (strcmp(name, "TryCast") == 0 || strcmp(name, "Cast") == 0) {
+                if (outRet && thisVal) *outRet = *thisVal;
+                return 1;
+            }
+            return 1;
+        }
+        if (strcmp(tn, "Il2CppType") == 0) {
+            if (strcmp(name, "Of") == 0 && inst->methodArgCount >= 1 && inst->methodArgs[0]) {
+                ZsilClass *cls = inst->methodArgs[0]->cls;
+                if (!cls) cls = zsil_rt_boxed_class(vm, inst->methodArgs[0]);
+                if (cls) return zsil_builtin_type_object(vm, cls, outRet);
+            }
+            return 1;
+        }
         if (strcmp(tn, "Paths") == 0) {
             if (strncmp(name, "get_", 4) == 0) {
                 const char *value = shim_bepinex_path(name + 4);
