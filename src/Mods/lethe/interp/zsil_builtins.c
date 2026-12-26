@@ -234,6 +234,8 @@ static BiCategory bi_category(ZsilVm *vm, ZsilClass *cls) {
     if (strcmp(nm, "String") == 0 && sysNs) return BI_CAT_STRING;
     if (strcmp(nm, "Array") == 0 && sysNs) return BI_CAT_ARRAY;
     if (strcmp(nm, "Type") == 0 && sysNs) return BI_CAT_TYPE;
+    if ((strcmp(nm, "MemberInfo") == 0 || strcmp(nm, "RuntimeType") == 0) &&
+        (sysNs || (strcmp(ns, "System.Reflection") == 0))) return BI_CAT_TYPE;
     if (strcmp(nm, "Enum") == 0 && sysNs) return BI_CAT_ENUM;
     return BI_CAT_UNKNOWN;
 }

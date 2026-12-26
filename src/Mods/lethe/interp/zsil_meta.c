@@ -155,19 +155,19 @@ static uint32_t rd32(const uint8_t *p) {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
-static const uint8_t kResolutionScopeTables[] = { 0x00, 0x1A, 0x23, 0x01, 0xFF };
-static const uint8_t kTypeDefOrRefTables[] = { 0x02, 0x01, 0x1B, 0xFF };
-static const uint8_t kHasConstantTables[] = { 0x04, 0x08, 0x17, 0xFF };
-static const uint8_t kHasCustomAttributeTables[] = { 0x06, 0x04, 0x01, 0x02, 0x08, 0x09, 0x0A, 0x00, 0x0E, 0x17, 0x14, 0x11, 0x1A, 0x1B, 0x20, 0x23, 0x26, 0x27, 0x28, 0x2A, 0x2C, 0x2B, 0xFF };
-static const uint8_t kHasFieldMarshalTables[] = { 0x04, 0x08, 0xFF };
-static const uint8_t kHasDeclSecurityTables[] = { 0x02, 0x06, 0x20, 0xFF };
-static const uint8_t kHasSemanticsTables[] = { 0x14, 0x17, 0xFF };
-static const uint8_t kMethodDefOrRefTables[] = { 0x06, 0x0A, 0xFF };
-static const uint8_t kMemberForwardedTables[] = { 0x04, 0x06, 0xFF };
-static const uint8_t kImplementationTables[] = { 0x26, 0x23, 0x27, 0xFF };
-static const uint8_t kCustomAttributeTypeTables[] = { 0xFF, 0xFF, 0x06, 0x0A, 0xFF, 0xFF };
-static const uint8_t kTypeOrMethodDefTables[] = { 0x02, 0x06, 0xFF };
-static const uint8_t kMemberRefParentTables[] = { 0x02, 0x01, 0x1A, 0x06, 0x1B, 0xFF };
+static const uint8_t kResolutionScopeTables[] = { 0x00, 0x1A, 0x23, 0x01, 0xFE };
+static const uint8_t kTypeDefOrRefTables[] = { 0x02, 0x01, 0x1B, 0xFE };
+static const uint8_t kHasConstantTables[] = { 0x04, 0x08, 0x17, 0xFE };
+static const uint8_t kHasCustomAttributeTables[] = { 0x06, 0x04, 0x01, 0x02, 0x08, 0x09, 0x0A, 0x00, 0x0E, 0x17, 0x14, 0x11, 0x1A, 0x1B, 0x20, 0x23, 0x26, 0x27, 0x28, 0x2A, 0x2C, 0x2B, 0xFE };
+static const uint8_t kHasFieldMarshalTables[] = { 0x04, 0x08, 0xFE };
+static const uint8_t kHasDeclSecurityTables[] = { 0x02, 0x06, 0x20, 0xFE };
+static const uint8_t kHasSemanticsTables[] = { 0x14, 0x17, 0xFE };
+static const uint8_t kMethodDefOrRefTables[] = { 0x06, 0x0A, 0xFE };
+static const uint8_t kMemberForwardedTables[] = { 0x04, 0x06, 0xFE };
+static const uint8_t kImplementationTables[] = { 0x26, 0x23, 0x27, 0xFE };
+static const uint8_t kCustomAttributeTypeTables[] = { 0xFF, 0xFF, 0x06, 0x0A, 0xFF, 0xFF, 0xFE };
+static const uint8_t kTypeOrMethodDefTables[] = { 0x02, 0x06, 0xFE };
+static const uint8_t kMemberRefParentTables[] = { 0x02, 0x01, 0x1A, 0x06, 0x1B, 0xFE };
 
 static const uint8_t *coded_tables(uint8_t coded, uint8_t *tagBits) {
     switch (coded) {
@@ -475,7 +475,7 @@ static ZsilStatus parse_metadata(ZsilMeta *meta) {
                     uint8_t bits = 0;
                     const uint8_t *map = coded_tables(sc->coded, &bits);
                     uint32_t maxRows = 0;
-                    for (const uint8_t *m = map; m && *m != 0xFF; m++) {
+                    for (const uint8_t *m = map; m && *m != 0xFE; m++) {
                         if (*m < 64 && meta->tables[*m].rows > maxRows) maxRows = meta->tables[*m].rows;
                     }
                     width = maxRows < (1u << (16 - bits)) ? 2 : 4;
