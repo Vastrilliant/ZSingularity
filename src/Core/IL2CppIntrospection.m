@@ -55,6 +55,7 @@ typedef uint32_t (*il2cpp_array_length_fn)(void *array);
 typedef void *(*il2cpp_array_addr_with_size_fn)(void *array, int32_t size, uintptr_t index);
 typedef void *(*il2cpp_class_get_element_class_fn)(void *klass);
 typedef const char *(*il2cpp_class_get_name_fn)(void *klass);
+typedef const void *(*il2cpp_class_get_nested_types_fn)(void *klass, void **iter);
 typedef void *(*il2cpp_class_from_system_type_fn)(void *type);
 typedef const char *(*il2cpp_method_get_param_name_fn)(const void *method, uint32_t index);
 typedef uint32_t (*il2cpp_method_get_flags_fn)(const void *method, uint32_t *iflags);
@@ -116,6 +117,7 @@ static il2cpp_array_length_fn p_array_length;
 static il2cpp_array_addr_with_size_fn p_array_addr_with_size;
 static il2cpp_class_get_element_class_fn p_class_get_element_class;
 static il2cpp_class_get_name_fn p_class_get_name;
+static il2cpp_class_get_nested_types_fn p_class_get_nested_types;
 static il2cpp_class_from_system_type_fn p_class_from_system_type;
 static il2cpp_method_get_param_name_fn p_method_get_param_name;
 static il2cpp_method_get_flags_fn p_method_get_flags;
@@ -182,6 +184,7 @@ static BOOL g_resolveOk = NO;
     p_array_addr_with_size = (il2cpp_array_addr_with_size_fn)dlsym(RTLD_DEFAULT, "il2cpp_array_addr_with_size");
     p_class_get_element_class = (il2cpp_class_get_element_class_fn)dlsym(RTLD_DEFAULT, "il2cpp_class_get_element_class");
     p_class_get_name = (il2cpp_class_get_name_fn)dlsym(RTLD_DEFAULT, "il2cpp_class_get_name");
+    p_class_get_nested_types = (il2cpp_class_get_nested_types_fn)dlsym(RTLD_DEFAULT, "il2cpp_class_get_nested_types");
     p_class_from_system_type = (il2cpp_class_from_system_type_fn)dlsym(RTLD_DEFAULT, "il2cpp_class_from_system_type");
     p_method_get_param_name = (il2cpp_method_get_param_name_fn)dlsym(RTLD_DEFAULT, "il2cpp_method_get_param_name");
     p_method_get_flags = (il2cpp_method_get_flags_fn)dlsym(RTLD_DEFAULT, "il2cpp_method_get_flags");
@@ -501,6 +504,17 @@ static BOOL g_resolveOk = NO;
             if (count >= 0 && p_method_get_param_count && (int)p_method_get_param_count(method) != count) continue;
             return (void *)method;
         }
+    }
+    return NULL;
+}
+
++ (void *)nestedClassOfClass:(void *)klass name:(const char *)name {
+    if (!klass || !name || !p_class_get_nested_types) return NULL;
+    void *iter = NULL;
+    const void *nested;
+    while ((nested = p_class_get_nested_types(klass, &iter))) {
+        const char *nname = p_class_get_name ? p_class_get_name((void *)nested) : NULL;
+        if (nname && strcmp(nname, name) == 0) return (void *)nested;
     }
     return NULL;
 }

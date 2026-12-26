@@ -86,6 +86,7 @@ NS_ASSUME_NONNULL_BEGIN
 + (BOOL)isByRefType:(const void *)type;
 + (const void *)elementTypeOfType:(const void *)type;
 + (void *)methodInClass:(void *)klass name:(const char *)name paramCount:(int)count;
++ (void *)nestedClassOfClass:(void *)klass name:(const char *)name;
 + (int32_t)typeEnumOfType:(const void *)type;
 + (void *)unboxObject:(void *)obj;
 + (void *)boxValue:(void *)data forClass:(void *)klass;

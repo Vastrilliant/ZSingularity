@@ -5,6 +5,7 @@
 #import "zsil_shims.h"
 
 #import <stdlib.h>
+#import <stdio.h>
 #import <string.h>
 
 typedef struct {
@@ -119,25 +120,27 @@ static ZsilStatus hs_resolve_type(void *user, const ZsilHostTypeName *name, void
     if (!name || !name->name || !outHandle) return ZSIL_ERR_ARG;
     *outHandle = NULL;
     const char *ns = name->namespaze ? name->namespaze : "";
+    char nsBuf[256];
+    if (strncmp(ns, "Il2CppSystem", 13) == 0) {
+        snprintf(nsBuf, sizeof(nsBuf), "System%s", ns + 13);
+        ns = nsBuf;
+    }
+    if (name->enclosingHostClass) {
+        void *nested = [IL2CppBridge nestedClassOfClass:name->enclosingHostClass name:name->name];
+        if (!nested) return ZSIL_ERR_NOT_FOUND;
+        *outHandle = nested;
+        return ZSIL_OK;
+    }
     const char *assembly = name->assembly ? name->assembly : "";
     void *klass = NULL;
     if (assembly[0]) {
         const char *sub = assembly;
-        if (strstr(assembly, "System.Private.CoreLib") || strstr(assembly, "System.Runtime")) sub = "mscorlib";
+        if (strstr(assembly, "System.Private.CoreLib") || strstr(assembly, "System.Runtime") ||
+            strstr(assembly, "Il2Cppmscorlib") || strstr(assembly, "Il2CppSystem")) sub = "mscorlib";
         klass = [IL2CppBridge classNamed:name->name inNamespace:ns assemblyContains:sub];
     }
     if (!klass) klass = [IL2CppBridge classNamed:name->name inNamespace:ns assemblyContains:""];
     if (!klass) return ZSIL_ERR_NOT_FOUND;
-    if (name->enclosingHostClass) {
-        void *enclosing = name->enclosingHostClass;
-        void *parent = [IL2CppBridge parentOfClass:klass];
-        BOOL matches = NO;
-        while (parent) {
-            if (parent == enclosing) { matches = YES; break; }
-            parent = [IL2CppBridge parentOfClass:parent];
-        }
-        if (!matches) return ZSIL_ERR_NOT_FOUND;
-    }
     *outHandle = klass;
     return ZSIL_OK;
 }
@@ -266,6 +269,101 @@ static ZsilStatus hs_field_set(void *user, void *fieldHandle, void *obj, void *v
     return hs_field_write(fieldHandle, obj, vtData, in);
 }
 
+typedef struct {
+    void *field;
+    int isSetter;
+    int32_t et;
+    uint32_t size;
+} ZsilFieldAccessor;
+
+static ZsilFieldAccessor gFieldAccessors[512];
+static int gFieldAccessorCount;
+
+static ZsilFieldAccessor *hs_field_accessor(void *classHandle, const char *name) {
+    int isSetter;
+    if (strncmp(name, "get_", 4) == 0) isSetter = 0;
+    else if (strncmp(name, "set_", 4) == 0) isSetter = 1;
+    else return NULL;
+    void *field = [IL2CppBridge fieldNamed:name + 4 onClass:classHandle];
+    if (!field) return NULL;
+    for (int i = 0; i < gFieldAccessorCount; i++) {
+        if (gFieldAccessors[i].field == field && gFieldAccessors[i].isSetter == isSetter) return &gFieldAccessors[i];
+    }
+    if (gFieldAccessorCount >= 512) return NULL;
+    ZsilFieldAccessor *acc = &gFieldAccessors[gFieldAccessorCount++];
+    acc->field = field;
+    acc->isSetter = isSetter;
+    int32_t et = [IL2CppBridge typeEnumOfField:field];
+    acc->et = et;
+    uint32_t size = 8;
+    if (et == 0x11 || et == 0x15) {
+        const void *ft = [IL2CppBridge typeOfField:field];
+        void *cls = ft ? [IL2CppBridge classFromType:ft] : NULL;
+        size = cls ? [IL2CppBridge valueSizeOfClass:cls] : 8;
+        if (!size) size = 8;
+    } else if (et == 0x02 || et == 0x04 || et == 0x05) size = 1;
+    else if (et == 0x03 || et == 0x06 || et == 0x07) size = 2;
+    else if (et == 0x08 || et == 0x09 || et == 0x0C) size = 4;
+    acc->size = size;
+    return acc;
+}
+
+static int hs_is_field_accessor(void *handle) {
+    uintptr_t h = (uintptr_t)handle;
+    uintptr_t lo = (uintptr_t)&gFieldAccessors[0];
+    uintptr_t hi = (uintptr_t)&gFieldAccessors[512];
+    return h >= lo && h < hi;
+}
+
+static ZsilStatus hs_invoke_field_accessor(ZsilFieldAccessor *acc, const ZsilValue *thisVal, const ZsilValue *args, int argc, ZsilValue *outRet) {
+    uint8_t buf[64];
+    if (acc->size > sizeof(buf)) return ZSIL_ERR_UNSUPPORTED;
+    memset(buf, 0, sizeof(buf));
+    if (acc->isSetter) {
+        if (argc < 1) return ZSIL_ERR_ARG;
+        if (acc->et == 0x11 || acc->et == 0x15) {
+            if (args[0].kind == ZSIL_V_VT) {
+                uint32_t n = args[0].size < acc->size ? args[0].size : acc->size;
+                memcpy(buf, zsil_value_vt_data(&args[0]), n);
+            } else if (args[0].kind == ZSIL_V_OBJ && args[0].v.p) {
+                ZsilManagedObject *mo = (ZsilManagedObject *)args[0].v.p;
+                if (mo->kind != ZSIL_MOBJ_OBJECT) return ZSIL_ERR_FORMAT;
+                memcpy(buf, mo->data, acc->size);
+            } else {
+                return ZSIL_ERR_FORMAT;
+            }
+        } else {
+            hs_write_prim(acc->et, buf, &args[0]);
+        }
+    }
+    void *obj = NULL;
+    if (thisVal && !zsil_is_null(thisVal)) {
+        if (thisVal->kind == ZSIL_V_HOST || thisVal->kind == ZSIL_V_OBJ || thisVal->kind == ZSIL_V_FNPTR) obj = thisVal->v.p;
+        else if (thisVal->kind == ZSIL_V_BYREF && thisVal->v.p) memcpy(&obj, thisVal->v.p, sizeof(void *));
+        else if (thisVal->kind == ZSIL_V_VT) obj = zsil_value_vt_data((ZsilValue *)thisVal);
+    }
+    if ([IL2CppBridge flagsOfField:acc->field] & 0x0010) {
+        if (acc->isSetter) [IL2CppBridge setStaticFieldValue:acc->field fromBuffer:buf];
+        else [IL2CppBridge copyStaticFieldValue:acc->field toBuffer:buf];
+    } else {
+        if (!obj) return ZSIL_ERR_FORMAT;
+        if (acc->isSetter) [IL2CppBridge setInstanceFieldValue:acc->field onInstance:obj fromBuffer:buf];
+        else [IL2CppBridge copyInstanceFieldValue:acc->field onInstance:obj toBuffer:buf];
+    }
+    if (!acc->isSetter && outRet) {
+        if (acc->et == 0x11 || acc->et == 0x15) {
+            memset(outRet, 0, sizeof(*outRet));
+            outRet->kind = ZSIL_V_VT;
+            outRet->size = acc->size;
+            if (acc->size <= sizeof(outRet->inlineData)) memcpy(outRet->inlineData, buf, acc->size);
+            else return ZSIL_ERR_UNSUPPORTED;
+        } else {
+            hs_read_prim(acc->et, buf, outRet);
+        }
+    }
+    return ZSIL_OK;
+}
+
 static ZsilStatus hs_resolve_method(void *user, void *classHandle, const char *name, const ZsilHostSig *sig, void **outHandle) {
     (void)user;
     if (!classHandle || !name || !outHandle) return ZSIL_ERR_ARG;
@@ -300,12 +398,20 @@ static ZsilStatus hs_resolve_method(void *user, void *classHandle, const char *n
         *outHandle = method;
         return ZSIL_OK;
     }
+    ZsilFieldAccessor *accessor = hs_field_accessor(classHandle, name);
+    if (accessor) {
+        *outHandle = accessor;
+        return ZSIL_OK;
+    }
     return ZSIL_ERR_NOT_FOUND;
 }
 
 static ZsilStatus hs_invoke_method(void *user, void *methodHandle, const ZsilValue *thisVal, const ZsilValue *args, int argc, ZsilValue *outRet, ZsilValue *outThrown) {
     (void)user;
     if (!methodHandle) return ZSIL_ERR_ARG;
+    if (hs_is_field_accessor(methodHandle)) {
+        return hs_invoke_field_accessor((ZsilFieldAccessor *)methodHandle, thisVal, args, argc, outRet);
+    }
     if (argc > 32) return ZSIL_ERR_UNSUPPORTED;
     uint8_t storage[32][16];
     void *params[32];
