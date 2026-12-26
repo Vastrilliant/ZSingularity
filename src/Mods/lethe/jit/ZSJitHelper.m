@@ -1,7 +1,10 @@
 #import "ZSJitHelper.h"
 #import "ZTweakLog.h"
+#import "UIInternal.h"
+#import "UISettings.h"
 
 #import <Security/Security.h>
+#import <UIKit/UIKit.h>
 #import <arpa/inet.h>
 #import <dlfcn.h>
 #import <mach-o/dyld.h>
@@ -58,6 +61,61 @@ static MadeiraRPPairing *gPairingSession;
 static DNSServiceRef gPairingRegistration;
 static BOOL gPairingActive;
 static NSString *gPairingPin;
+static UIBackgroundTaskIdentifier gPairingBackgroundTask;
+static BOOL gHasPairingBackgroundTask;
+static BOOL gPairingKeepAliveStarted;
+
+static void ZSJitDNSServiceRegisterReply(DNSServiceRef sdRef, DNSServiceFlags flags, DNSServiceErrorType errorCode,
+                                          const char *name, const char *regtype, const char *domain, void *context) {
+    (void)sdRef;
+    (void)flags;
+    (void)name;
+    (void)regtype;
+    (void)domain;
+    (void)context;
+    if (errorCode != 0) {
+        ZLog(@"[ZSJitHelper] Bonjour registration error: %d", (int)errorCode);
+    }
+}
+
+static dispatch_queue_t ZSJitDnsQueue(void) {
+    static dispatch_queue_t queue;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        queue = dispatch_queue_create("com.zsingularity.jit.dnssd", DISPATCH_QUEUE_SERIAL);
+    });
+    return queue;
+}
+
+static void ZSJitStartPairingKeepAlive(void) {
+    if (!gHasPairingBackgroundTask) {
+        gPairingBackgroundTask = [UIApplication.sharedApplication beginBackgroundTaskWithName:@"ZSJitPairing" expirationHandler:^{
+            if (gHasPairingBackgroundTask) {
+                [UIApplication.sharedApplication endBackgroundTask:gPairingBackgroundTask];
+                gHasPairingBackgroundTask = NO;
+            }
+        }];
+        gHasPairingBackgroundTask = gPairingBackgroundTask != UIBackgroundTaskInvalid;
+    }
+    if (gPairingKeepAliveStarted) return;
+    UserInterface *ui = [UserInterface shared];
+    if (ui.keepAliveEnabled) return;
+    [ui toggleKeepAliveTapped];
+    gPairingKeepAliveStarted = YES;
+    ZLog(@"[ZSJitHelper] pairing keepalive enabled");
+}
+
+static void ZSJitStopPairingKeepAlive(void) {
+    if (gHasPairingBackgroundTask) {
+        [UIApplication.sharedApplication endBackgroundTask:gPairingBackgroundTask];
+        gHasPairingBackgroundTask = NO;
+    }
+    if (!gPairingKeepAliveStarted) return;
+    gPairingKeepAliveStarted = NO;
+    UserInterface *ui = [UserInterface shared];
+    if (ui.keepAliveEnabled) [ui toggleKeepAliveTapped];
+    ZLog(@"[ZSJitHelper] pairing keepalive disabled");
+}
 
 static void ZSJitScriptAnchor(void) {
 }
@@ -341,13 +399,13 @@ static void ZSJitPinCallback(const char *pin, void *context) {
     DNSServiceRef ref = NULL;
     DNSServiceErrorType err = gDNSServiceRegister(&ref, 0, 0, name, "_remotepairing-pairable-host._tcp", NULL, NULL,
                                                    htons(port), gTXTRecordGetLength(&txt), gTXTRecordGetBytesPtr(&txt),
-                                                   NULL, NULL);
+                                                   ZSJitDNSServiceRegisterReply, NULL);
     gTXTRecordDeallocate(&txt);
     if (err != 0 || !ref) {
         ZLog(@"[ZSJitHelper] DNSServiceRegister failed: %d", (int)err);
         return NO;
     }
-    if (gDNSServiceSetDispatchQueue) gDNSServiceSetDispatchQueue(ref, dispatch_get_main_queue());
+    if (gDNSServiceSetDispatchQueue) gDNSServiceSetDispatchQueue(ref, ZSJitDnsQueue());
     gPairingRegistration = ref;
     return YES;
 }
@@ -393,6 +451,7 @@ static void ZSJitPinCallback(const char *pin, void *context) {
             [self cancelPairing];
         }
     });
+    ZSJitStartPairingKeepAlive();
     ZLog(@"[ZSJitHelper] pairing started; open Settings > Privacy & Security > Developer Mode and pair with ZSingularity");
     [NSNotificationCenter.defaultCenter postNotificationName:ZSJitPairingDidChangeNotification object:nil];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -409,6 +468,7 @@ static void ZSJitPinCallback(const char *pin, void *context) {
         if (failure && gRPPairingStringFree) gRPPairingStringFree(failure);
         dispatch_async(dispatch_get_main_queue(), ^{
             [self stopAdvertising];
+            ZSJitStopPairingKeepAlive();
             if (gRPPairingFree) gRPPairingFree(session);
             gPairingSession = NULL;
             gPairingActive = NO;
