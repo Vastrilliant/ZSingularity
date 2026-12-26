@@ -44,6 +44,19 @@ function extractBrkImmediate(u32) {
     return (u32 >> 5) & 0xFFFF;
 }
 
+function zsilPrepareMemoryRegion(addr, length) {
+    if (addr === 0n || length === 0n) return "OK";
+    if (addr < 0x1000000000n) return prepare_memory_region(addr, length);
+    const pageSize = 0x4000n;
+    const pageCount = (length + pageSize - 1n) / pageSize;
+    for (let i = 0n; i < pageCount; i++) {
+        const page = addr + i * pageSize;
+        const reply = send_command(`M${page.toString(16)},1:69`);
+        if (reply !== "OK") return "";
+    }
+    return "OK";
+}
+
 let pid = get_pid();
 log(`Madeira JIT: pid = ${pid}`);
 let attachResponse = send_command(`vAttach;${pid.toString(16)}`);
@@ -291,7 +304,7 @@ while (!detached) {
             }
 
             if (addr !== 0n && x1 !== 0n) {
-                let prepResp = prepare_memory_region(addr, x1);
+                let prepResp = zsilPrepareMemoryRegion(addr, x1);
                 ulog(`Madeira JIT: prepared = ${prepResp}`);
                 // ml-er8: StikDebug and StikJIT return "OK", and "" when the prepare failed
                 if (!prepResp) {
@@ -351,7 +364,7 @@ while (!detached) {
         // Legacy protocol
         ulog(`Madeira JIT: legacy BRK 0x69, x0=0x${x0.toString(16)}`);
         if (x0 !== 0n) {
-            prepare_memory_region(x0, x1);   // ml-er8: x1 is the size (was x0), as in StikDebug's legacy.js
+            zsilPrepareMemoryRegion(x0, x1);   // ml-er8: x1 is the size (was x0), as in StikDebug's legacy.js
         }
         send_command(`P0=${numberToLittleEndianHexString(x0)};thread:${tid};`);
     }

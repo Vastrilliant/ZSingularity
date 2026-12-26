@@ -44,7 +44,10 @@ static NSMutableArray<void (^)(BOOL)> *gManagedRuntimeWaiters;
 static NSString *gLastJitMessage;
 static BOOL gHelperEnableInFlight;
 static volatile BOOL gHelperEnableFailed;
+static volatile BOOL gHelperEnableFinished;
 static NSString *gHelperEnableMessage;
+static BOOL gDebuggerWaitRunning;
+static NSMutableArray<void (^)(BOOL)> *gDebuggerWaiters;
 
 static NSString *LMStaticDir(void) {
     NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
@@ -129,30 +132,26 @@ static NSString *LMMD5HexOfFile(NSString *path) {
     return YES;
 }
 
-+ (void)startHelperEnableAndWaitWithCompletion:(void (^)(BOOL))completion {
-    if (gHelperEnableInFlight) {
-        ZLog(@"[LetheInterp] JIT helper request is already in flight");
-        completion(NO);
-        return;
-    }
-    gHelperEnableInFlight = YES;
-    gHelperEnableFailed = NO;
-    gHelperEnableMessage = nil;
-    ZLog(@"[LetheInterp] asking the JIT helper to attach the debugger");
-    [ZSJitHelper enableJitWithCompletion:^(BOOL success, NSString *message) {
-        gHelperEnableInFlight = NO;
-        gHelperEnableFailed = !success;
-        gHelperEnableMessage = [message copy];
-        if (success) ZLog(@"[LetheInterp] JIT helper request finished: %@", message ?: @"");
-        else ZLog(@"[LetheInterp] JIT helper failed: %@", message ?: @"unknown error");
-    }];
++ (void)finishDebuggerWait:(BOOL)acquired {
+    gDebuggerWaitRunning = NO;
+    NSArray<void (^)(BOOL)> *waiters = [gDebuggerWaiters copy];
+    [gDebuggerWaiters removeAllObjects];
+    for (void (^waiter)(BOOL) in waiters) waiter(acquired);
+}
+
++ (void)waitForDebuggerAndAcquireWithCompletion:(void (^)(BOOL))completion {
+    if (!gDebuggerWaiters) gDebuggerWaiters = [NSMutableArray array];
+    [gDebuggerWaiters addObject:[completion copy]];
+    if (gDebuggerWaitRunning) return;
+    gDebuggerWaitRunning = YES;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:90];
+        NSTimeInterval deadline = [NSDate timeIntervalSinceReferenceDate] + 90.0;
         BOOL acquired = NO;
         BOOL helperFailed = NO;
         BOOL sawAttached = NO;
         NSDate *lastAttempt = nil;
-        while (NSDate.date < deadline) {
+        NSTimeInterval lastLog = 0;
+        while ([NSDate timeIntervalSinceReferenceDate] < deadline) {
             if (zsil_jit_is_acquired()) {
                 acquired = YES;
                 break;
@@ -161,9 +160,15 @@ static NSString *LMMD5HexOfFile(NSString *path) {
                 helperFailed = YES;
                 break;
             }
-            if (zsil_jit_is_debugged() && zsil_jit_is_traced()) {
+            if (gHelperEnableFinished) {
+                break;
+            }
+            BOOL debugged = zsil_jit_is_debugged() != 0;
+            BOOL traced = debugged && zsil_jit_is_traced() != 0;
+            if (traced) {
                 if (!sawAttached) {
                     sawAttached = YES;
+                    ZLog(@"[LetheInterp] debugger attached (CS_DEBUGGED=1, P_TRACED=1)");
                     usleep(500 * 1000);
                     continue;
                 }
@@ -175,27 +180,56 @@ static NSString *LMMD5HexOfFile(NSString *path) {
                     }
                 }
             }
+            NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+            if (now - lastLog >= 5.0) {
+                lastLog = now;
+                ZLog(@"[LetheInterp] waiting for debugger (CS_DEBUGGED=%d P_TRACED=%d)", debugged ? 1 : 0, traced ? 1 : 0);
+            }
             usleep(250 * 1000);
         }
         if (acquired) {
+            gLastJitMessage = nil;
             ZLog(@"[LetheInterp] JIT acquired; keeping the debugger attached");
             [NSNotificationCenter.defaultCenter postNotificationName:ZSJitDidChangeNotification object:nil];
         } else {
+            NSString *reason = nil;
             if (sawAttached) zsil_jit_detach();
-            if (helperFailed) {
-                ZLog(@"[LetheInterp] JIT not acquired: %@", gHelperEnableMessage ?: @"JIT helper failed");
-            } else if (!zsil_jit_is_debugged()) {
-                ZLog(@"[LetheInterp] JIT not acquired: the debugger did not attach within 90 seconds");
-            } else if (!zsil_jit_is_traced()) {
-                ZLog(@"[LetheInterp] JIT not acquired: CS_DEBUGGED is set but no debugger is attached");
-            } else {
-                ZLog(@"[LetheInterp] JIT not acquired: %s", zsil_jit_last_error());
-            }
+            if (helperFailed) reason = gHelperEnableMessage ?: @"JIT helper failed";
+            else if (gHelperEnableFinished) reason = [NSString stringWithFormat:@"JIT helper finished without acquiring JIT: %s", zsil_jit_last_error()];
+            else if (!zsil_jit_is_debugged()) reason = @"the debugger did not attach within 90 seconds";
+            else if (!zsil_jit_is_traced()) reason = @"CS_DEBUGGED is set but no debugger is attached";
+            else reason = [NSString stringWithFormat:@"%s", zsil_jit_last_error()];
+            gLastJitMessage = reason;
+            ZLog(@"[LetheInterp] JIT not acquired: %@", reason);
         }
         dispatch_async(dispatch_get_main_queue(), ^{
-            completion(acquired);
+            [self finishDebuggerWait:acquired];
         });
     });
+}
+
++ (void)startHelperEnableAndWaitWithCompletion:(void (^)(BOOL))completion {
+    if (gHelperEnableInFlight) {
+        ZLog(@"[LetheInterp] JIT helper request is already in flight; waiting for the existing request");
+        [self waitForDebuggerAndAcquireWithCompletion:completion];
+        return;
+    }
+    gHelperEnableInFlight = YES;
+    gHelperEnableFailed = NO;
+    gHelperEnableFinished = NO;
+    gHelperEnableMessage = nil;
+    gLastJitMessage = @"waiting for the debugger to attach";
+    [NSNotificationCenter.defaultCenter postNotificationName:ZSJitPairingDidChangeNotification object:nil];
+    ZLog(@"[LetheInterp] asking the JIT helper to attach the debugger");
+    [ZSJitHelper enableJitWithCompletion:^(BOOL success, NSString *message) {
+        gHelperEnableInFlight = NO;
+        gHelperEnableFailed = !success;
+        gHelperEnableFinished = YES;
+        gHelperEnableMessage = [message copy];
+        if (success) ZLog(@"[LetheInterp] JIT helper request finished: %@", message ?: @"");
+        else ZLog(@"[LetheInterp] JIT helper failed: %@", message ?: @"unknown error");
+    }];
+    [self waitForDebuggerAndAcquireWithCompletion:completion];
 }
 
 + (void)enableJitThroughHelperWithCompletion:(void (^)(BOOL))completion {

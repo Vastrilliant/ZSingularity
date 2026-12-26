@@ -7,6 +7,10 @@ License: GPL-3.0-or-later (Madeira Converter Exception)
 - `madeira-jit.js`: debugger script implementing the `BRK #0xf00d` protocol
   (x16 = 0 detach, x16 = 1 prepare executable region). Embedded into
   `ZSingularity.dylib` as the `__DATA,__zsjit` section.
+  Modified from upstream: `zsilPrepareMemoryRegion` sends full 64-bit page addresses
+  (`M<addr>,1:69`) for pages at or above 64 GiB, because StikJIT's host
+  `prepare_memory_region` writes only 9 hex digits of the address (Husk PR #295 /
+  StikJIT #5) and would corrupt unrelated memory.
 - `JITAllocator.h`, `JITAllocator.c`: Madeira's JIT region allocator and
   `jit26_prepare_region` / `jit_install_trap_handler` reference implementation.
 - `appex/ZSJitHelper.swift`, `appex/Info.plist`: JIT helper app extension
