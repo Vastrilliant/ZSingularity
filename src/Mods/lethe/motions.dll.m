@@ -21,6 +21,7 @@ static NSMutableDictionary<NSString *, NSMutableArray<NSString *> *> *gBuffBundl
 
 static void *gOrigLoadScene;
 static void *gOrigEndStage;
+static void *gOrigCreateSkin;
 
 static void MLog(NSString *message) {
     ZLog(@"[Motions] %@", message);
@@ -165,6 +166,27 @@ static void MotionsLoadMod(NSString *modDir) {
     }
 }
 
+static NSUInteger MotionsValidateDefinitions(void) {
+    NSUInteger valid = 0;
+    NSUInteger invalid = 0;
+    for (NSString *appearanceID in gMotionDefinitions.allKeys) {
+        NSDictionary<NSString *, NSString *> *defs = gMotionDefinitions[appearanceID];
+        for (NSString *detail in defs) {
+            NSString *path = defs[detail];
+            NSData *data = [NSData dataWithContentsOfFile:path];
+            id json = data ? [NSJSONSerialization JSONObjectWithData:data options:NSJSONReadingAllowFragments error:nil] : nil;
+            if ([json isKindOfClass:NSDictionary.class]) {
+                valid++;
+            } else {
+                invalid++;
+                MLog([NSString stringWithFormat:@"invalid motion definition %@ (%@)", path, detail]);
+            }
+        }
+    }
+    if (invalid > 0) MLog([NSString stringWithFormat:@"%lu of %lu motion definition(s) could not be parsed", (unsigned long)invalid, (unsigned long)(valid + invalid)]);
+    return valid;
+}
+
 static void MotionsLoadAll(void) {
     [gAppearanceBases removeAllObjects];
     [gAppearanceBundles removeAllObjects];
@@ -187,8 +209,10 @@ static void MotionsLoadAll(void) {
     }
     NSUInteger definitionCount = 0;
     for (NSDictionary *defs in gMotionDefinitions.allValues) definitionCount += defs.count;
-    MLog([NSString stringWithFormat:@"loaded from %lu mod(s): %lu appearance(s), %lu definition(s), %lu dashboard, %lu screeneffect, %lu produce, %lu buff bundle group(s), %lu sprite motion(s)",
+    NSUInteger validDefinitions = MotionsValidateDefinitions();
+    MLog([NSString stringWithFormat:@"loaded from %lu mod(s): %lu appearance(s), %lu definition(s) (%lu valid), %lu dashboard, %lu screeneffect, %lu produce, %lu buff bundle group(s), %lu sprite motion(s)",
           (unsigned long)modCount, (unsigned long)gAppearanceBundles.count, (unsigned long)definitionCount,
+          (unsigned long)validDefinitions,
           (unsigned long)gDashboardBundles.count, (unsigned long)gScreenBundles.count,
           (unsigned long)gProduceBundles.count, (unsigned long)gBuffBundles.count,
           (unsigned long)gSpriteMotions.count]);
@@ -217,6 +241,27 @@ static void MotionsHookEndStage(void *self, const void *method) {
     MotionsUnloadAll();
 }
 
+static void *MotionsHookCreateSkin(void *view, void *appearanceID, void *parent, void *handlePtr, const void *method) {
+    void *effectiveID = appearanceID;
+    NSString *text = appearanceID ? [IL2CppBridge nsStringFromIl2CppString:appearanceID] : nil;
+    if (text && [text hasPrefix:kMotionsPrefix]) {
+        NSString *base = gAppearanceBases[text];
+        if (base.length) {
+            void *baseString = [IL2CppBridge il2CppStringFromNSString:base];
+            if (baseString) {
+                effectiveID = baseString;
+                MLog([NSString stringWithFormat:@"%@: using donor appearance %@ (timeline injection is not available in the static port)", text, base]);
+            }
+        } else {
+            MLog([NSString stringWithFormat:@"%@: no registered donor appearance", text]);
+        }
+    }
+    if (gOrigCreateSkin) {
+        return ((void *(*)(void *, void *, void *, void *, const void *))gOrigCreateSkin)(view, effectiveID, parent, handlePtr, method);
+    }
+    return NULL;
+}
+
 void zs_motions_install(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
@@ -239,6 +284,10 @@ void zs_motions_install(void) {
         if (!zs_hook_il2cpp_named("", "StageController", "Assembly-CSharp", "EndStage", 0,
                                   (void *)MotionsHookEndStage, &gOrigEndStage)) {
             MLog(@"StageController.EndStage was not hooked");
+        }
+        if (!zs_hook_il2cpp_named("SD", "Skin", "Assembly-CSharp", "CreateSkin", 4,
+                                  (void *)MotionsHookCreateSkin, &gOrigCreateSkin)) {
+            MLog(@"SD.Skin.CreateSkin(BattleUnitView, string, Transform, out DelegateEvent) was not hooked");
         }
     });
 }

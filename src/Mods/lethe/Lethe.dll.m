@@ -22,6 +22,9 @@ static NSString * const kLMSpriteFolder = @"custom_sprites";
 static NSString * const kLMStoredSprites = @"_sprites";
 static NSString * const kLMDllFolder = @"custom_dlls";
 static NSString * const kLMStoredDlls = @"dlls";
+static NSString * const kLMMotionsFolder = @"custom_motions";
+static NSString * const kLMAppearancesFolder = @"motion_appearances";
+static NSString * const kLMStoredMotions = @"motions";
 static const NSTimeInterval kLMUploadTimeout = 10;
 
 static NSUInteger gGeneration = 1;
@@ -892,6 +895,22 @@ static void LMChanged(void) {
             [mod[@"files"] addObject:@{@"folder": kLMStoredDlls, @"kind": kLMStoredDlls, @"path": path}];
             continue;
         }
+        NSUInteger motionIndex = [parts indexOfObjectPassingTest:^BOOL(NSString *part, NSUInteger i, BOOL *stop) {
+            return ([part isEqualToString:kLMMotionsFolder] || [part isEqualToString:kLMAppearancesFolder]) && i + 1 < parts.count;
+        }];
+        if (motionIndex != NSNotFound) {
+            NSString *root = [[parts subarrayWithRange:NSMakeRange(0, motionIndex)] componentsJoinedByString:@"/"];
+            NSMutableDictionary *mod = found[root];
+            if (!mod) {
+                NSString *modName = motionIndex > 0 ? parts[motionIndex - 1] : fallbackName;
+                mod = [@{@"name": modName, @"files": [NSMutableArray array],
+                         @"unsupported": [NSMutableSet set], @"errors": [NSMutableArray array]} mutableCopy];
+                found[root] = mod;
+            }
+            NSString *relative = [[parts subarrayWithRange:NSMakeRange(motionIndex, parts.count - motionIndex)] componentsJoinedByString:@"/"];
+            [mod[@"files"] addObject:@{@"folder": kLMStoredMotions, @"kind": kLMStoredMotions, @"path": path, @"relative": relative}];
+            continue;
+        }
         NSUInteger index = [parts indexOfObjectPassingTest:^BOOL(NSString *part, NSUInteger i, BOOL *stop) {
             return [part hasPrefix:@"custom_"] && i + 1 < parts.count;
         }];
@@ -967,11 +986,19 @@ static void LMChanged(void) {
         for (NSDictionary *file in mod[@"files"]) {
             NSString *kind = file[@"kind"];
             NSString *folder = [destination stringByAppendingPathComponent:file[@"folder"]];
+            NSString *stored = nil;
+            if ([kind isEqualToString:kLMStoredMotions]) {
+                NSString *relative = file[@"relative"] ?: [file[@"path"] lastPathComponent];
+                folder = [destination stringByAppendingPathComponent:relative.stringByDeletingLastPathComponent];
+                stored = relative.lastPathComponent;
+            }
             [fm createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:nil];
             NSUInteger number = kinds[kind].unsignedIntegerValue;
-            NSString *stored = ([kind isEqualToString:kLMStoredSprites] || [kind isEqualToString:kLMStoredDlls])
-                ? [file[@"path"] lastPathComponent]
-                : [NSString stringWithFormat:@"%lu-%@", (unsigned long)number, [file[@"path"] lastPathComponent]];
+            if (!stored) {
+                stored = ([kind isEqualToString:kLMStoredSprites] || [kind isEqualToString:kLMStoredDlls])
+                    ? [file[@"path"] lastPathComponent]
+                    : [NSString stringWithFormat:@"%lu-%@", (unsigned long)number, [file[@"path"] lastPathComponent]];
+            }
             NSString *target = [folder stringByAppendingPathComponent:stored];
             copied = [fm copyItemAtPath:file[@"path"] toPath:target error:nil] && copied;
             kinds[kind] = @(number + 1);
@@ -982,6 +1009,8 @@ static void LMChanged(void) {
         [kinds removeObjectForKey:kLMStoredSprites];
         NSNumber *dlls = kinds[kLMStoredDlls] ?: @0;
         [kinds removeObjectForKey:kLMStoredDlls];
+        NSNumber *motions = kinds[kLMStoredMotions] ?: @0;
+        [kinds removeObjectForKey:kLMStoredMotions];
 
         NSDictionary *info = @{@"name": name,
                                @"enabled": existing[@"enabled"] ?: @YES,
@@ -990,6 +1019,7 @@ static void LMChanged(void) {
                                @"texts": texts,
                                @"sprites": sprites,
                                @"dlls": dlls,
+                               @"motions": motions,
                                @"unsupported": [mod[@"unsupported"] allObjects]};
         if (!copied || ![info writeToFile:LMInfoPath(modID) atomically:YES]) {
             [fm removeItemAtPath:destination error:nil];
@@ -1064,6 +1094,11 @@ static void LMChanged(void) {
         if ([mod[@"enabled"] boolValue]) {
             [lines addObject:[LetheInterpLoader dllModsEnabled] ? @"Loaded at launch by the interpreter" : @"Disabled in settings"];
         }
+    }
+    NSUInteger motions = [mod[@"motions"] unsignedIntegerValue];
+    if (motions) {
+        [lines addObject:[NSString stringWithFormat:@"Custom motions (%lu file%@)", (unsigned long)motions, motions == 1 ? @"" : @"s"]];
+        if ([mod[@"enabled"] boolValue]) [lines addObject:@"Scanned at launch by motions"];
     }
     if ([mod[@"unsupported"] count]) {
         [lines addObject:[NSString stringWithFormat:@"Not loaded: %@", [mod[@"unsupported"] componentsJoinedByString:@", "]]];
