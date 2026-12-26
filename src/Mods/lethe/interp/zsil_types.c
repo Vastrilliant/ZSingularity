@@ -80,7 +80,7 @@ void zsil_log(ZsilVm *vm, int level, const char *fmt, ...) {
 
 void *zsil_arena_alloc(ZsilVm *vm, size_t size) {
     if (!vm || size == 0) return NULL;
-    size = (size + 7u) & ~(size_t)7u;
+    size = (size + 15u) & ~(size_t)15u;
     ZsilArenaBlock *block = vm->arena;
     if (!block || block->used + size > block->cap) {
         size_t cap = size > 65536 ? size : 65536;

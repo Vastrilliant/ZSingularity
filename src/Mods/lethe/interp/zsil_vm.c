@@ -277,6 +277,10 @@ ZsilStatus zsil_exec_method(ZsilVm *vm, ZsilMethodInst *inst, const ZsilValue *t
     }
     ZsilMethod *method = inst->method;
     ZsilClass *owner = method->owner;
+    if (owner && owner->kind == ZSIL_CLASS_INTERPRETED && method->def && method->name && strcmp(method->name, ".cctor") != 0) {
+        ZsilStatus cst = zsil_ensure_cctor(vm, owner);
+        if (cst != ZSIL_OK) return cst;
+    }
     vm->depth++;
     vm->steps++;
     ZsilStatus st = ZSIL_OK;

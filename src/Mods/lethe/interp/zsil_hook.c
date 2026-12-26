@@ -562,12 +562,17 @@ int zsil_hook_before(ZsilHookRecord *rec, ZsilHookFrame *frame, uint64_t *stackA
     if (!rec || !rec->vm) return 1;
     rec->callCount++;
     ZsilVm *vm = rec->vm;
-#if defined(__APPLE__)
-    if (!pthread_main_np()) return 1;
-#endif
     if (rec->callCount == 1) {
         zsil_shims_log(1, "%s: hook invoked", rec->targetLabel ? rec->targetLabel : "?");
     }
+#if defined(__APPLE__)
+    if (!pthread_main_np()) {
+        if (rec->callCount == 1) {
+            zsil_shims_log(2, "%s: hook called off the main thread, patches skipped", rec->targetLabel ? rec->targetLabel : "?");
+        }
+        return 1;
+    }
+#endif
     if (gHookNesting > 16) return 1;
     gHookNesting++;
     ZsilValue targs[ZSIL_HOOK_MAX_PARAMS];

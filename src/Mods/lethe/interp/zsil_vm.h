@@ -43,7 +43,7 @@ typedef struct ZsilValue {
     } v;
     void *aux;
     uint8_t inlineData[ZSIL_VALUE_INLINE];
-} ZsilValue;
+} __attribute__((aligned(16))) ZsilValue;
 
 enum {
     ZSIL_RT_PTR = 0x0F,

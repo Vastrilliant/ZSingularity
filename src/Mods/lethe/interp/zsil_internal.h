@@ -224,6 +224,7 @@ typedef struct ZsilArenaBlock {
     struct ZsilArenaBlock *next;
     size_t cap;
     size_t used;
+    size_t reserved;
     uint8_t data[];
 } ZsilArenaBlock;
 
