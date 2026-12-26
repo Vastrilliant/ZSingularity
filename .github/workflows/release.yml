@@ -369,6 +369,7 @@ jobs:
             src/Mods/lethe/interp/zsil_shims.c \
             src/Mods/lethe/interp/ZsilMonoHost.c \
             src/Mods/lethe/interp/ZsilJit.c \
+            src/Mods/lethe/interp/ZsilDetour.c \
             src/Network/LetheAuth.m \
             src/Network/LetheRedirect.m \
             src/Network/PatchManifestNetwork.m \

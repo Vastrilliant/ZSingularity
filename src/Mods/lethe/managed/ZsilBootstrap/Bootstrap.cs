@@ -3,9 +3,11 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Runtime.Loader;
 using AsmResolver.DotNet;
 using AssetRipper.Primitives;
+using BepInEx.Logging;
 using Cpp2IL.Core;
 using Cpp2IL.Core.Api;
 using Cpp2IL.Core.OutputFormats;
@@ -15,6 +17,32 @@ using Il2CppInterop.Generator.Runners;
 
 namespace ZsilBootstrap
 {
+    internal static class ZsilNative
+    {
+        [DllImport("__Internal", CallingConvention = CallingConvention.Cdecl)]
+        public static extern void zsil_mono_log_message(string message);
+    }
+
+    internal sealed class ZsilBepInExLogListener : ILogListener
+    {
+        public LogLevel LogLevelFilter => LogLevel.All;
+
+        public void LogEvent(object sender, LogEventArgs eventArgs)
+        {
+            try
+            {
+                ZsilNative.zsil_mono_log_message("[BepInEx] " + (eventArgs?.ToString() ?? ""));
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        public void Dispose()
+        {
+        }
+    }
+
     public static class Bootstrap
     {
         private const string MarkerName = ".zsil-interop";
@@ -220,6 +248,11 @@ namespace ZsilBootstrap
             {
                 versionProperty.SetValue(config, UnityVersion.Parse(unityVersion));
             }
+            PropertyInfo detourProperty = configType.GetProperty("DetourProvider", BindingFlags.Public | BindingFlags.Instance);
+            if (detourProperty != null)
+            {
+                detourProperty.SetValue(config, new ZsilDetourProvider());
+            }
             MethodInfo create = runtimeType.GetMethod("Create", BindingFlags.Public | BindingFlags.Static);
             if (create == null)
             {
@@ -267,6 +300,15 @@ namespace ZsilBootstrap
             PropertyInfo configPath = pathsType.GetProperty("ConfigPath", BindingFlags.Public | BindingFlags.Static);
             Console.WriteLine("[ZsilBootstrap] BepInEx PluginPath=" + (pluginPath != null ? (pluginPath.GetValue(null) ?? "") : "") +
                               " ConfigPath=" + (configPath != null ? (configPath.GetValue(null) ?? "") : ""));
+            try
+            {
+                Logger.Listeners.Add(new ZsilBepInExLogListener());
+                Console.WriteLine("[ZsilBootstrap] BepInEx log listener attached");
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("[ZsilBootstrap] BepInEx log listener failed: " + ex.Message);
+            }
             return true;
         }
     }

@@ -28,6 +28,7 @@ typedef struct ZsilMonoEntry {
 } ZsilMonoEntry;
 
 void zsil_mono_set_logger(ZsilMonoLogFn fn);
+void zsil_mono_log_message(const char *message);
 int zsil_mono_start(const char *assembliesDir);
 int zsil_mono_is_started(void);
 const char *zsil_mono_version(void);

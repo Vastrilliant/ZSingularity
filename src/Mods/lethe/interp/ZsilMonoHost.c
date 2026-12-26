@@ -66,6 +66,10 @@ void zsil_mono_set_logger(ZsilMonoLogFn fn) {
     gLogger = fn;
 }
 
+void zsil_mono_log_message(const char *message) {
+    mono_log(1, "%s", message ? message : "");
+}
+
 const char *zsil_mono_last_error(void) {
     return gError;
 }
