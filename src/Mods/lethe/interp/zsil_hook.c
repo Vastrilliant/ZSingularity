@@ -49,38 +49,38 @@ static int gHookSlotCount;
 
 #if defined(__APPLE__) && defined(__aarch64__)
 
-static void zsil_hook_stub_0(void);
-static void zsil_hook_stub_1(void);
-static void zsil_hook_stub_2(void);
-static void zsil_hook_stub_3(void);
-static void zsil_hook_stub_4(void);
-static void zsil_hook_stub_5(void);
-static void zsil_hook_stub_6(void);
-static void zsil_hook_stub_7(void);
-static void zsil_hook_stub_8(void);
-static void zsil_hook_stub_9(void);
-static void zsil_hook_stub_10(void);
-static void zsil_hook_stub_11(void);
-static void zsil_hook_stub_12(void);
-static void zsil_hook_stub_13(void);
-static void zsil_hook_stub_14(void);
-static void zsil_hook_stub_15(void);
-static void zsil_hook_stub_16(void);
-static void zsil_hook_stub_17(void);
-static void zsil_hook_stub_18(void);
-static void zsil_hook_stub_19(void);
-static void zsil_hook_stub_20(void);
-static void zsil_hook_stub_21(void);
-static void zsil_hook_stub_22(void);
-static void zsil_hook_stub_23(void);
-static void zsil_hook_stub_24(void);
-static void zsil_hook_stub_25(void);
-static void zsil_hook_stub_26(void);
-static void zsil_hook_stub_27(void);
-static void zsil_hook_stub_28(void);
-static void zsil_hook_stub_29(void);
-static void zsil_hook_stub_30(void);
-static void zsil_hook_stub_31(void);
+void zsil_hook_stub_0(void);
+void zsil_hook_stub_1(void);
+void zsil_hook_stub_2(void);
+void zsil_hook_stub_3(void);
+void zsil_hook_stub_4(void);
+void zsil_hook_stub_5(void);
+void zsil_hook_stub_6(void);
+void zsil_hook_stub_7(void);
+void zsil_hook_stub_8(void);
+void zsil_hook_stub_9(void);
+void zsil_hook_stub_10(void);
+void zsil_hook_stub_11(void);
+void zsil_hook_stub_12(void);
+void zsil_hook_stub_13(void);
+void zsil_hook_stub_14(void);
+void zsil_hook_stub_15(void);
+void zsil_hook_stub_16(void);
+void zsil_hook_stub_17(void);
+void zsil_hook_stub_18(void);
+void zsil_hook_stub_19(void);
+void zsil_hook_stub_20(void);
+void zsil_hook_stub_21(void);
+void zsil_hook_stub_22(void);
+void zsil_hook_stub_23(void);
+void zsil_hook_stub_24(void);
+void zsil_hook_stub_25(void);
+void zsil_hook_stub_26(void);
+void zsil_hook_stub_27(void);
+void zsil_hook_stub_28(void);
+void zsil_hook_stub_29(void);
+void zsil_hook_stub_30(void);
+void zsil_hook_stub_31(void);
 
 static void *const gHookStubs[ZSIL_HOOK_STUB_COUNT] = {
     (void *)&zsil_hook_stub_0, (void *)&zsil_hook_stub_1, (void *)&zsil_hook_stub_2, (void *)&zsil_hook_stub_3,
@@ -97,6 +97,7 @@ static void *const gHookStubs[ZSIL_HOOK_STUB_COUNT] = {
 __asm__( \
     ".text\n" \
     ".p2align 2\n" \
+    ".globl _zsil_hook_stub_" #N "\n" \
     "_zsil_hook_stub_" #N ":\n" \
     "adrp x17, _zsil_hook_records@PAGE\n" \
     "add x17, x17, _zsil_hook_records@PAGEOFF\n" \
@@ -558,12 +559,34 @@ static ZsilStatus hook_invoke_patch(ZsilVm *vm, ZsilHookRecord *rec, ZsilHookFra
 
 static int gHookNesting;
 
+#if defined(__APPLE__)
+static uintptr_t hook_stack_headroom(void) {
+    void *stackAddr = pthread_get_stackaddr_np(pthread_self());
+    size_t stackSize = pthread_get_stacksize_np(pthread_self());
+    if (!stackAddr || stackSize == 0) return (uintptr_t)-1;
+    uintptr_t bottom = (uintptr_t)stackAddr - (uintptr_t)stackSize;
+    char probe = 0;
+    uintptr_t here = (uintptr_t)&probe;
+    return here > bottom ? here - bottom : 0;
+}
+
+static int hook_stack_headroom_ok(void) {
+    uintptr_t headroom = hook_stack_headroom();
+    if (headroom == (uintptr_t)-1) return 1;
+    return headroom >= (uintptr_t)0x18000;
+}
+#endif
+
 int zsil_hook_before(ZsilHookRecord *rec, ZsilHookFrame *frame, uint64_t *stackArgs) {
     if (!rec || !rec->vm) return 1;
     rec->callCount++;
     ZsilVm *vm = rec->vm;
     if (rec->callCount == 1) {
+#if defined(__APPLE__)
+        zsil_shims_log(1, "%s: hook invoked (stack headroom %lu bytes)", rec->targetLabel ? rec->targetLabel : "?", (unsigned long)hook_stack_headroom());
+#else
         zsil_shims_log(1, "%s: hook invoked", rec->targetLabel ? rec->targetLabel : "?");
+#endif
     }
 #if defined(__APPLE__)
     if (!pthread_main_np()) {
@@ -572,6 +595,14 @@ int zsil_hook_before(ZsilHookRecord *rec, ZsilHookFrame *frame, uint64_t *stackA
         }
         return 1;
     }
+    if (!hook_stack_headroom_ok()) {
+        rec->lowStack = 1;
+        if (rec->callCount == 1) {
+            zsil_shims_log(2, "%s: low stack headroom, patches skipped", rec->targetLabel ? rec->targetLabel : "?");
+        }
+        return 1;
+    }
+    rec->lowStack = 0;
 #endif
     if (gHookNesting > 16) return 1;
     gHookNesting++;
@@ -611,8 +642,15 @@ void zsil_hook_after(ZsilHookRecord *rec, ZsilHookFrame *frame) {
     ZsilVm *vm = rec->vm;
 #if defined(__APPLE__)
     if (!pthread_main_np()) return;
+    if (rec->lowStack) {
+        rec->lowStack = 0;
+        return;
+    }
 #endif
     if (gHookNesting > 0) gHookNesting--;
+#if defined(__APPLE__)
+    if (!hook_stack_headroom_ok()) return;
+#endif
     if (rec->returnEt == 0x01) {
         rec->skipped = 1;
     } else if (!rec->skipped) {

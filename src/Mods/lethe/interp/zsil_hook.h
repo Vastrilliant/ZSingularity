@@ -40,6 +40,7 @@ typedef struct ZsilHookRecord {
     int slot;
     int callCount;
     int mode;
+    int lowStack;
 } ZsilHookRecord;
 
 typedef int (*ZsilHookInstallerFn)(const void *method, void *replacement, void **original);
