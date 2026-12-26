@@ -5,6 +5,7 @@
 #import "ZTweakLog.h"
 
 #import <dlfcn.h>
+#include <string.h>
 
 static NSString * const kMotionsPrefix = @"!motions_";
 static NSString * const kMotionsDefaultBase = @"10101_YiSang_BaseAppearance";
@@ -16,6 +17,9 @@ static NSMutableDictionary<NSString *, NSMutableDictionary<NSString *, NSString 
 static NSMutableDictionary<NSString *, NSMutableDictionary<NSString *, NSDictionary *> *> *gMotionSpecs;
 static NSMutableDictionary<NSString *, NSString *> *gAppearanceVFX;
 static NSMutableDictionary<NSString *, NSMutableArray<NSString *> *> *gSpriteMotions;
+static NSMutableDictionary<NSString *, NSMutableDictionary<NSString *, NSDictionary *> *> *gSpriteMotionSpecs;
+static NSMutableDictionary<NSString *, NSArray<NSDictionary *> *> *gProps;
+static NSMutableSet<NSString *> *gSpriteMotionAppearances;
 static NSMutableDictionary<NSString *, NSString *> *gDashboardBundles;
 static NSMutableDictionary<NSString *, NSString *> *gScreenBundles;
 static NSMutableDictionary<NSString *, NSString *> *gProduceBundles;
@@ -96,6 +100,13 @@ static void MotionsRegisterBuffBundles(NSString *charDir) {
     for (NSString *path in MotionsFilesWithExtension(charDir, @"bundle")) [bundles addObject:path];
 }
 
+static BOOL MotionsEnumValue(const char *enumName, NSString *member, int32_t *outValue);
+static int32_t MotionsInt(NSDictionary *dict, NSString *key, int32_t fallback);
+static double MotionsDouble(NSDictionary *dict, NSString *key, double fallback);
+static NSDictionary *MotionsParseAnimationSpec(NSString *motionDir, NSString *label);
+static void MotionsLoadSpriteMotions(NSString *charDir, NSString *appearanceID);
+static void MotionsParseCharacterVFX(NSString *path, NSString *appearanceID);
+
 static void MotionsRegisterCharacter(NSString *charDir, NSString *appearanceID) {
     NSMutableArray<NSString *> *bundles = gAppearanceBundles[appearanceID];
     if (!bundles) {
@@ -125,17 +136,246 @@ static void MotionsRegisterCharacter(NSString *charDir, NSString *appearanceID) 
         }
     }
 
-    NSString *motionsDir = [charDir stringByAppendingPathComponent:@"motions"];
-    NSMutableArray<NSString *> *sprites = gSpriteMotions[appearanceID];
-    if (!sprites) {
-        sprites = [NSMutableArray array];
-        gSpriteMotions[appearanceID] = sprites;
-    }
-    for (NSString *dir in MotionsSubdirectories(motionsDir)) [sprites addObject:dir.lastPathComponent];
+    MotionsLoadSpriteMotions(charDir, appearanceID);
+    if (gAppearanceVFX[appearanceID]) MotionsParseCharacterVFX(gAppearanceVFX[appearanceID], appearanceID);
 
-    MLog([NSString stringWithFormat:@"registered %@: %lu bundle(s), %lu definition(s), %lu sprite motion(s), vfx=%@",
+    MLog([NSString stringWithFormat:@"registered %@: %lu bundle(s), %lu definition(s), %lu sprite motion(s), props=%lu, vfx=%@",
           appearanceID, (unsigned long)bundles.count, (unsigned long)gMotionDefinitions[appearanceID].count,
-          (unsigned long)sprites.count, gAppearanceVFX[appearanceID] ? @"yes" : @"no"]);
+          (unsigned long)gSpriteMotionSpecs[appearanceID].count,
+          (unsigned long)gProps[appearanceID].count, gAppearanceVFX[appearanceID] ? @"yes" : @"no"]);
+}
+
+static void MotionsLoadSpriteMotions(NSString *charDir, NSString *appearanceID) {
+    NSString *motionsDir = [charDir stringByAppendingPathComponent:@"motions"];
+    NSMutableDictionary<NSString *, NSDictionary *> *specs = [NSMutableDictionary dictionary];
+    for (NSString *dir in MotionsSubdirectories(motionsDir)) {
+        NSString *folderName = dir.lastPathComponent;
+        NSString *detailName = folderName;
+        int32_t variant = 0;
+        int32_t probe = 0;
+        if (!MotionsEnumValue("MOTION_DETAIL", folderName, &probe)) {
+            NSRange underscore = [folderName rangeOfString:@"_" options:NSBackwardsSearch];
+            if (underscore.location != NSNotFound && underscore.location > 0 && underscore.location + 1 < folderName.length) {
+                NSString *suffix = [folderName substringFromIndex:underscore.location + 1];
+                NSCharacterSet *nonDigits = [NSCharacterSet.decimalDigitCharacterSet invertedSet];
+                if ([suffix rangeOfCharacterFromSet:nonDigits].location == NSNotFound) {
+                    detailName = [folderName substringToIndex:underscore.location];
+                    variant = suffix.intValue;
+                }
+            }
+        }
+        int32_t detailValue = 0;
+        if (!MotionsEnumValue("MOTION_DETAIL", detailName, &detailValue)) {
+            MLog([NSString stringWithFormat:@"[SpriteMotion] '%@' is not a known motion name, skipping", folderName]);
+            continue;
+        }
+        if (variant > 0 && ![[detailName substringToIndex:1].lowercaseString isEqualToString:@"s"]) {
+            MLog([NSString stringWithFormat:@"[SpriteMotion] '%@' - variants are bundle-only, skipping", folderName]);
+            continue;
+        }
+        NSDictionary *spec = MotionsParseAnimationSpec(dir, folderName);
+        if (!spec) continue;
+        specs[folderName] = spec;
+        [gSpriteMotionAppearances addObject:appearanceID];
+        MLog([NSString stringWithFormat:@"[SpriteMotion] Loaded '%@' for %@: %lu frames, %.2fs, %lu sfx",
+              folderName, appearanceID, (unsigned long)[spec[@"frames"] count], [spec[@"duration"] doubleValue],
+              (unsigned long)[spec[@"sfx"] count]]);
+    }
+    if (specs.count) gSpriteMotionSpecs[appearanceID] = specs;
+}
+
+static int MotionsNaturalCompare(NSString *a, NSString *b) {
+    if (!a || !b) return a ? 1 : (b ? -1 : 0);
+    NSUInteger i = 0, j = 0;
+    NSUInteger alen = a.length, blen = b.length;
+    NSCharacterSet *digits = NSCharacterSet.decimalDigitCharacterSet;
+    while (i < alen && j < blen) {
+        unichar ca = [a characterAtIndex:i];
+        unichar cb = [b characterAtIndex:j];
+        if ([digits characterIsMember:ca] && [digits characterIsMember:cb]) {
+            NSUInteger i0 = i, j0 = j;
+            while (i < alen && [digits characterIsMember:[a characterAtIndex:i]]) i++;
+            while (j < blen && [digits characterIsMember:[b characterAtIndex:j]]) j++;
+            NSString *na = [a substringWithRange:NSMakeRange(i0, i - i0)];
+            NSString *nb = [b substringWithRange:NSMakeRange(j0, j - j0)];
+            NSUInteger za = 0, zb = 0;
+            while (za < na.length && [na characterAtIndex:za] == '0') za++;
+            while (zb < nb.length && [nb characterAtIndex:zb] == '0') zb++;
+            NSString *ta = [na substringFromIndex:za];
+            NSString *tb = [nb substringFromIndex:zb];
+            if (ta.length != tb.length) return ta.length < tb.length ? -1 : 1;
+            NSComparisonResult r = [ta compare:tb options:NSLiteralSearch];
+            if (r != NSOrderedSame) return r == NSOrderedAscending ? -1 : 1;
+        } else {
+            if (ca != cb) return ca < cb ? -1 : 1;
+            i++;
+            j++;
+        }
+    }
+    return (int)(alen - i) - (int)(blen - j);
+}
+
+static NSDictionary *MotionsDefaultAnimationSpec(NSArray<NSString *> *pngNames) {
+    NSArray<NSString *> *sorted = [pngNames sortedArrayUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
+        int r = MotionsNaturalCompare(a, b);
+        return r < 0 ? NSOrderedAscending : (r > 0 ? NSOrderedDescending : NSOrderedSame);
+    }];
+    NSMutableArray<NSDictionary *> *frames = [NSMutableArray array];
+    for (NSUInteger i = 0; i < sorted.count; i++) {
+        [frames addObject:@{@"t": @((double)i / 12.0), @"sprite": sorted[i], @"scale": @1.0, @"offset": @[@0, @0]}];
+    }
+    return @{@"duration": @((double)sorted.count / 12.0), @"ppu": @200.0, @"frames": frames, @"sfx": @[]};
+}
+
+static NSDictionary *MotionsParseAnimationSpec(NSString *motionDir, NSString *label) {
+    NSString *jsonPath = [motionDir stringByAppendingPathComponent:@"animation.json"];
+    if ([NSFileManager.defaultManager fileExistsAtPath:jsonPath]) {
+        NSData *data = [NSData dataWithContentsOfFile:jsonPath];
+        id json = data ? [NSJSONSerialization JSONObjectWithData:data options:NSJSONReadingAllowFragments error:nil] : nil;
+        if (![json isKindOfClass:NSDictionary.class]) {
+            MLog([NSString stringWithFormat:@"[SpriteMotion] '%@/animation.json' rejected - malformed JSON. Falling back to bundle.", label]);
+            return nil;
+        }
+        NSDictionary *spec = json;
+        double duration = MotionsDouble(spec, @"duration", 0);
+        double ppu = MotionsDouble(spec, @"ppu", 200.0);
+        NSArray *frames = [spec[@"frames"] isKindOfClass:NSArray.class] ? spec[@"frames"] : @[];
+        if (frames.count == 0) {
+            MLog([NSString stringWithFormat:@"[SpriteMotion] '%@/animation.json' rejected - no frames. Falling back to bundle.", label]);
+            return nil;
+        }
+        if (duration <= 0.0) {
+            MLog([NSString stringWithFormat:@"[SpriteMotion] '%@/animation.json' rejected - duration must be > 0. Falling back to bundle.", label]);
+            return nil;
+        }
+        if (ppu <= 0.0) {
+            MLog([NSString stringWithFormat:@"[SpriteMotion] '%@/animation.json' rejected - ppu must be > 0. Falling back to bundle.", label]);
+            return nil;
+        }
+        NSMutableArray<NSDictionary *> *cleanFrames = [NSMutableArray array];
+        for (id rawFrame in frames) {
+            if (![rawFrame isKindOfClass:NSDictionary.class]) continue;
+            NSDictionary *frame = rawFrame;
+            NSString *sprite = [frame[@"sprite"] isKindOfClass:NSString.class] ? frame[@"sprite"] : @"";
+            if (sprite.length == 0) {
+                MLog([NSString stringWithFormat:@"[SpriteMotion] '%@/animation.json' rejected - a frame has no sprite. Falling back to bundle.", label]);
+                return nil;
+            }
+            double scale = MotionsDouble(frame, @"scale", 1.0);
+            if (scale <= 0.0) scale = 1.0;
+            NSArray *offset = [frame[@"offset"] isKindOfClass:NSArray.class] && [frame[@"offset"] count] >= 2 ? frame[@"offset"] : @[@0, @0];
+            [cleanFrames addObject:@{@"t": @(MotionsDouble(frame, @"t", 0)), @"sprite": sprite, @"scale": @(scale), @"offset": offset}];
+        }
+        [cleanFrames sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+            double ta = [a[@"t"] doubleValue], tb = [b[@"t"] doubleValue];
+            return ta < tb ? NSOrderedAscending : (ta > tb ? NSOrderedDescending : NSOrderedSame);
+        }];
+        NSArray *sfx = [spec[@"sfx"] isKindOfClass:NSArray.class] ? spec[@"sfx"] : @[];
+        NSString *filter = [spec[@"filter"] isKindOfClass:NSString.class] ? spec[@"filter"] : @"";
+        return @{@"duration": @(duration), @"ppu": @(ppu), @"filter": filter, @"frames": cleanFrames, @"sfx": sfx};
+    }
+    NSArray<NSString *> *names = [[NSFileManager.defaultManager contentsOfDirectoryAtPath:motionDir error:nil]
+                                   filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSString *name, NSDictionary *bindings) {
+        return [name.pathExtension caseInsensitiveCompare:@"png"] == NSOrderedSame;
+    }]];
+    if (names.count == 0) return nil;
+    MLog([NSString stringWithFormat:@"[SpriteMotion] '%@' has no animation.json; using %lu PNGs at 12.0fps", label, (unsigned long)names.count]);
+    return MotionsDefaultAnimationSpec(names);
+}
+
+static BOOL MotionsIsLiteral(NSString *value, NSString *literal) {
+    return [value isKindOfClass:NSString.class] && [value caseInsensitiveCompare:literal] == NSOrderedSame;
+}
+
+static NSString *MotionsValidateAction(NSDictionary *action, BOOL worldAnchored) {
+    if (![action isKindOfClass:NSDictionary.class]) return @"an action is null";
+    NSString *motion = action[@"motion"];
+    if (![motion isKindOfClass:NSString.class] || motion.length == 0) return @"an action has no 'motion'";
+    NSString *slot = [action[@"slot"] isKindOfClass:NSString.class] ? action[@"slot"] : @"next";
+    if (slot.length > 0 && !MotionsIsLiteral(slot, @"all") && !MotionsIsLiteral(slot, @"next")) {
+        NSCharacterSet *nonDigits = [NSCharacterSet.decimalDigitCharacterSet invertedSet];
+        if ([slot rangeOfCharacterFromSet:nonDigits].location != NSNotFound) {
+            return [NSString stringWithFormat:@"action on motion '%@' has slot '%@' - use \"all\", \"next\", or a 0-based index", motion, slot];
+        }
+    }
+    NSString *kind = [action[@"do"] isKindOfClass:NSString.class] ? action[@"do"] : @"strike";
+    NSString *park = [action[@"park"] isKindOfClass:NSString.class] ? action[@"park"] : @"";
+    if (MotionsIsLiteral(kind, @"strike")) {
+        if (worldAnchored) return [NSString stringWithFormat:@"action on motion '%@' is a strike, but the entry is world-anchored", motion];
+        if (park.length == 0) return nil;
+        if (!MotionsIsLiteral(park, @"ring") && !MotionsIsLiteral(park, @"hold") && !MotionsIsLiteral(park, @"stack")) {
+            return [NSString stringWithFormat:@"unknown park mode '%@' - use \"ring\", \"hold\" or \"stack\"", park];
+        }
+        double returnAt = MotionsDouble(action, @"returnAt", -1.0);
+        if (returnAt >= 0.0) return [NSString stringWithFormat:@"action on motion '%@' sets both 'park' and 'returnAt', which are two different endings - drop one", motion];
+        return nil;
+    }
+    if (MotionsIsLiteral(kind, @"plant")) {
+        if (park.length > 0) return [NSString stringWithFormat:@"action on motion '%@' is a plant, and only a strike can park", motion];
+        return nil;
+    }
+    return [NSString stringWithFormat:@"action on motion '%@' has do '%@' - use \"strike\", \"plant\"", motion, kind];
+}
+
+static NSString *MotionsValidateProp(NSDictionary *entry, BOOL *outWorld) {
+    if (outWorld) *outWorld = NO;
+    if (![entry isKindOfClass:NSDictionary.class]) return @"entry is null";
+    NSString *folder = [entry[@"folder"] isKindOfClass:NSString.class] ? entry[@"folder"] : @"";
+    NSString *prefab = [entry[@"prefab"] isKindOfClass:NSString.class] ? entry[@"prefab"] : @"";
+    if (folder.length == 0 && prefab.length == 0) return @"neither 'folder' nor 'prefab' is set";
+    NSString *anchor = [entry[@"anchor"] isKindOfClass:NSString.class] ? entry[@"anchor"] : @"unit";
+    BOOL world = MotionsIsLiteral(anchor, @"world");
+    BOOL target = MotionsIsLiteral(anchor, @"target");
+    BOOL unit = anchor.length == 0 || MotionsIsLiteral(anchor, @"unit");
+    if (outWorld) *outWorld = world;
+    if (!world && !target && !unit) return [NSString stringWithFormat:@"unknown anchor '%@' - use \"unit\", \"world\" or \"target\"", anchor];
+    NSArray *actions = [entry[@"actions"] isKindOfClass:NSArray.class] ? entry[@"actions"] : @[];
+    if (target && actions.count > 0) return @"a target-anchored entry takes no actions - its rings follow the keyword, not the motion clock";
+    NSString *parkUntil = [entry[@"parkUntil"] isKindOfClass:NSString.class] ? entry[@"parkUntil"] : @"battle";
+    if (parkUntil.length > 0 && !MotionsIsLiteral(parkUntil, @"battle") && !MotionsIsLiteral(parkUntil, @"round")) {
+        return [NSString stringWithFormat:@"unknown parkUntil '%@' - use \"battle\" or \"round\"", parkUntil];
+    }
+    for (id action in actions) {
+        NSString *problem = MotionsValidateAction(action, world);
+        if (problem) return problem;
+    }
+    return nil;
+}
+
+static void MotionsParseCharacterVFX(NSString *path, NSString *appearanceID) {
+    NSData *data = [NSData dataWithContentsOfFile:path];
+    id json = data ? [NSJSONSerialization JSONObjectWithData:data options:NSJSONReadingAllowFragments error:nil] : nil;
+    if (![json isKindOfClass:NSDictionary.class]) {
+        MLog([NSString stringWithFormat:@"[CharVFXParse] Failed to deserialize '%@'", path]);
+        return;
+    }
+    NSDictionary *characterVFX = json;
+    NSArray *allVFX = [characterVFX[@"allVFX"] isKindOfClass:NSArray.class] ? characterVFX[@"allVFX"] : @[];
+    MLog([NSString stringWithFormat:@"[CharVFXParse] Loaded %lu character VFX entries for %@", (unsigned long)allVFX.count, appearanceID]);
+    NSArray *rawProps = [characterVFX[@"props"] isKindOfClass:NSArray.class] ? characterVFX[@"props"] : @[];
+    NSMutableArray<NSDictionary *> *props = [NSMutableArray array];
+    for (id rawProp in rawProps) {
+        if (![rawProp isKindOfClass:NSDictionary.class]) continue;
+        BOOL world = NO;
+        NSString *problem = MotionsValidateProp(rawProp, &world);
+        if (problem) {
+            MLog([NSString stringWithFormat:@"[Props] %@: prop rejected - %@. Skipping.", appearanceID, problem]);
+            continue;
+        }
+        NSMutableDictionary *normalized = [rawProp mutableCopy];
+        normalized[@"anchor"] = [rawProp[@"anchor"] isKindOfClass:NSString.class] ? rawProp[@"anchor"] : @"unit";
+        normalized[@"parkUntil"] = [rawProp[@"parkUntil"] isKindOfClass:NSString.class] ? rawProp[@"parkUntil"] : @"battle";
+        double scale = MotionsDouble(rawProp, @"scale", 1.0);
+        normalized[@"scale"] = @(scale <= 0.0 ?
+1.0 : scale);
+        int32_t maxCount = MotionsInt(rawProp, @"maxCount", 16);
+        normalized[@"maxCount"] = @(maxCount);
+        [props addObject:normalized];
+    }
+    if (props.count) {
+        gProps[appearanceID] = props;
+        MLog([NSString stringWithFormat:@"[Props] Loaded %lu prop(s) for %@", (unsigned long)props.count, appearanceID]);
+    }
 }
 
 static void MotionsLoadMod(NSString *modDir) {
@@ -242,6 +482,10 @@ static NSUInteger MotionsValidateDefinitions(void) {
 static void MotionsLoadAll(void) {
     [gLoadedBundles removeAllObjects];
     [gMotionSpecs removeAllObjects];
+    [gSpriteMotionSpecs removeAllObjects];
+    [gProps removeAllObjects];
+    [gSpriteMotionAppearances removeAllObjects];
+    [gSpriteMotions removeAllObjects];
     [gAppearanceBases removeAllObjects];
     [gAppearanceBundles removeAllObjects];
     [gMotionDefinitions removeAllObjects];
@@ -276,6 +520,10 @@ static void MotionsLoadAll(void) {
 static void MotionsUnloadAll(void) {
     [gLoadedBundles removeAllObjects];
     [gMotionSpecs removeAllObjects];
+    [gSpriteMotionSpecs removeAllObjects];
+    [gProps removeAllObjects];
+    [gSpriteMotionAppearances removeAllObjects];
+    [gSpriteMotions removeAllObjects];
     [gAppearanceBases removeAllObjects];
     [gAppearanceBundles removeAllObjects];
     [gMotionDefinitions removeAllObjects];
@@ -500,13 +748,13 @@ static void MotionsAddPhaseMarker(void *track, void *trackCls, void *typeCls, NS
         void *info = MotionsNewObjectClass(infoCls);
         if (!info) return;
         MotionsVector move = MotionsVectorFromJSON(phase[@"move"]);
-        MotionsSetField(info, infoCls, @"movePos", &move);
+        MotionsSetField(info, infoCls, "movePos", &move);
         float phaseDuration = MotionsFloat(phase, @"duration", 0);
-        MotionsSetFloat(info, infoCls, @"duration", phaseDuration != 0 ?
+        MotionsSetFloat(info, infoCls, "duration", phaseDuration != 0 ?
 phaseDuration : 0.066f);
-        MotionsSetBool(info, infoCls, @"isRefreshDir", MotionsBool(phase, @"isRefreshDir", NO));
-        MotionsSetEase(info, infoCls, @"ease", phase[@"easingType"]);
-        MotionsSetField(marker, [IL2CppBridge classOfInstance:marker], @"moveInfo", &info);
+        MotionsSetBool(info, infoCls, "isRefreshDir", MotionsBool(phase, @"isRefreshDir", NO));
+        MotionsSetEase(info, infoCls, "ease", phase[@"easingType"]);
+        MotionsSetField(marker, [IL2CppBridge classOfInstance:marker], "moveInfo", &info);
         return;
     }
     if ([type isEqualToString:@"ToTarget"] || [type isEqualToString:@"ToTargetWide"]) {
@@ -520,20 +768,20 @@ phaseDuration : 0.066f);
         void *info = MotionsNewObjectClass(infoCls);
         if (!info) return;
         MotionsVector move = MotionsVectorFromJSON(phase[@"move"]);
-        MotionsSetFloat(info, infoCls, @"arriveRadius", move.x);
+        MotionsSetFloat(info, infoCls, "arriveRadius", move.x);
         float phaseDuration = MotionsFloat(phase, @"duration", 0);
-        MotionsSetFloat(info, infoCls, @"duration", phaseDuration != 0 ?
+        MotionsSetFloat(info, infoCls, "duration", phaseDuration != 0 ?
 phaseDuration : 0.066f);
-        MotionsSetBool(info, infoCls, @"isInclude_attakcerRadius", MotionsBool(phase, @"attackerRadius", NO));
-        MotionsSetBool(info, infoCls, @"isInclude_targetRadius", MotionsBool(phase, @"targetRadius", NO));
-        MotionsSetEase(info, infoCls, @"ease", phase[@"easingType"]);
-        MotionsSetField(marker, [IL2CppBridge classOfInstance:marker], @"moveInfo", &info);
+        MotionsSetBool(info, infoCls, "isInclude_attakcerRadius", MotionsBool(phase, @"attackerRadius", NO));
+        MotionsSetBool(info, infoCls, "isInclude_targetRadius", MotionsBool(phase, @"targetRadius", NO));
+        MotionsSetEase(info, infoCls, "ease", phase[@"easingType"]);
+        MotionsSetField(marker, [IL2CppBridge classOfInstance:marker], "moveInfo", &info);
         if (wide) {
             void *wideCls = MotionsClass("TweenMoveInfo_ToTarget_Wide", "", "Assembly-CSharp");
             void *wideInfo = MotionsNewObjectClass(wideCls);
             if (wideInfo) {
-                MotionsSetField(wideInfo, wideCls, @"arriveRadius_Vector", &move);
-                MotionsSetField(marker, [IL2CppBridge classOfInstance:marker], @"moveInfo_wide", &wideInfo);
+                MotionsSetField(wideInfo, wideCls, "arriveRadius_Vector", &move);
+                MotionsSetField(marker, [IL2CppBridge classOfInstance:marker], "moveInfo_wide", &wideInfo);
             }
         }
         return;
@@ -545,7 +793,7 @@ phaseDuration : 0.066f);
         if (!marker) return;
         void *markerInstanceCls = [IL2CppBridge classOfInstance:marker];
         float ratio = MotionsFloat(phase, @"damageRatio", 0);
-        MotionsSetFloat(marker, markerInstanceCls, @"ratios", ratio > 0 ?
+        MotionsSetFloat(marker, markerInstanceCls, "ratios", ratio > 0 ?
 ratio : 1.0f);
 
         NSDictionary *damage = [phase[@"damage"] isKindOfClass:NSDictionary.class] ?
@@ -553,13 +801,13 @@ phase[@"damage"] : nil;
         void *dmgCls = MotionsClass("OnGiveDamageInfo", "", "Assembly-CSharp");
         void *dmg = MotionsNewObjectClass(dmgCls);
         if (dmg) {
-            MotionsSetInt(dmg, dmgCls, @"multiHit", damage ?
+            MotionsSetInt(dmg, dmgCls, "multiHit", damage ?
 MotionsInt(damage, @"multiHit", 1) : 1);
-            MotionsSetBool(dmg, dmgCls, @"isUpAttack", damage ?
+            MotionsSetBool(dmg, dmgCls, "isUpAttack", damage ?
 MotionsBool(damage, @"isUpAttack", YES) : NO);
-            MotionsSetFloat(dmg, dmgCls, @"multiHitDuration", damage ?
+            MotionsSetFloat(dmg, dmgCls, "multiHitDuration", damage ?
 MotionsFloat(damage, @"multiHitDuration", 0) : 0);
-            MotionsSetField(marker, markerInstanceCls, @"info", &dmg);
+            MotionsSetField(marker, markerInstanceCls, "info", &dmg);
         }
 
         void *sturnCls = MotionsClass("OnGiveSturnInfo", "", "Assembly-CSharp");
@@ -568,25 +816,25 @@ MotionsFloat(damage, @"multiHitDuration", 0) : 0);
             NSDictionary *sd = [phase[@"sturn"] isKindOfClass:NSDictionary.class] ?
 phase[@"sturn"] : nil;
             if (!sd) {
-                MotionsSetInt(sturn, sturnCls, @"sturnType", 2);
-                MotionsSetInt(sturn, sturnCls, @"sturnDir", 3);
-                MotionsSetInt(sturn, sturnCls, @"sturnTiming", 3);
-                MotionsSetFloat(sturn, sturnCls, @"forcePower", 5.0f);
-                MotionsSetFloat(sturn, sturnCls, @"randomPower", 5.0f);
+                MotionsSetInt(sturn, sturnCls, "sturnType", 2);
+                MotionsSetInt(sturn, sturnCls, "sturnDir", 3);
+                MotionsSetInt(sturn, sturnCls, "sturnTiming", 3);
+                MotionsSetFloat(sturn, sturnCls, "forcePower", 5.0f);
+                MotionsSetFloat(sturn, sturnCls, "randomPower", 5.0f);
             } else {
                 int32_t enumValue = 2;
-                if (MotionsEnumValue("STURN_TYPE", MotionsString(sd, @"sturnType", @"KNOCKBACK"), &enumValue)) MotionsSetInt(sturn, sturnCls, @"sturnType", enumValue);
+                if (MotionsEnumValue("STURN_TYPE", MotionsString(sd, @"sturnType", @"KNOCKBACK"), &enumValue)) MotionsSetInt(sturn, sturnCls, "sturnType", enumValue);
                 enumValue = 3;
-                if (MotionsEnumValue("STURN_DIR", MotionsString(sd, @"sturnDir", @"DIR_TOTARGET"), &enumValue)) MotionsSetInt(sturn, sturnCls, @"sturnDir", enumValue);
+                if (MotionsEnumValue("STURN_DIR", MotionsString(sd, @"sturnDir", @"DIR_TOTARGET"), &enumValue)) MotionsSetInt(sturn, sturnCls, "sturnDir", enumValue);
                 enumValue = 3;
-                if (MotionsEnumValue("STURN_TIMING", MotionsString(sd, @"sturnTiming", @"ALL"), &enumValue)) MotionsSetInt(sturn, sturnCls, @"sturnTiming", enumValue);
-                MotionsSetFloat(sturn, sturnCls, @"forcePower", MotionsFloat(sd, @"forcePower", 5.0f));
-                MotionsSetFloat(sturn, sturnCls, @"randomPower", MotionsFloat(sd, @"randomPower", 5.0f));
-                MotionsSetFloat(sturn, sturnCls, @"airborneAngle", MotionsFloat(sd, @"airborneAngle", 0));
-                MotionsSetBool(sturn, sturnCls, @"isRotateTarget", MotionsBool(sd, @"isRotateTarget", NO));
-                MotionsSetFloat(sturn, sturnCls, @"targetRotateAngle", MotionsFloat(sd, @"targetRotateAngle", 0));
+                if (MotionsEnumValue("STURN_TIMING", MotionsString(sd, @"sturnTiming", @"ALL"), &enumValue)) MotionsSetInt(sturn, sturnCls, "sturnTiming", enumValue);
+                MotionsSetFloat(sturn, sturnCls, "forcePower", MotionsFloat(sd, @"forcePower", 5.0f));
+                MotionsSetFloat(sturn, sturnCls, "randomPower", MotionsFloat(sd, @"randomPower", 5.0f));
+                MotionsSetFloat(sturn, sturnCls, "airborneAngle", MotionsFloat(sd, @"airborneAngle", 0));
+                MotionsSetBool(sturn, sturnCls, "isRotateTarget", MotionsBool(sd, @"isRotateTarget", NO));
+                MotionsSetFloat(sturn, sturnCls, "targetRotateAngle", MotionsFloat(sd, @"targetRotateAngle", 0));
             }
-            MotionsSetField(marker, markerInstanceCls, @"sturnInfo", &sturn);
+            MotionsSetField(marker, markerInstanceCls, "sturnInfo", &sturn);
         }
     }
 }
@@ -797,16 +1045,16 @@ static void MotionsAddZoomClips(void *timeline, void *timelineCls, void *trackCl
         if (!template) continue;
         void *info = MotionsNewObjectClass(zoomInfoCls);
         if (!info) continue;
-        MotionsSetBool(info, zoomInfoCls, @"SetZoomAttacker", MotionsBool(zd, @"attacker", YES));
-        MotionsSetBool(info, zoomInfoCls, @"SetZoomTargets", MotionsBool(zd, @"targets", YES));
-        MotionsSetFloat(info, zoomInfoCls, @"SetZoomBetweenPoint", MotionsFloat(zd, @"between", 0));
-        MotionsSetFloat(info, zoomInfoCls, @"AxizY", MotionsFloat(zd, @"axisY", 0));
-        MotionsSetFloat(info, zoomInfoCls, @"size", MotionsFloat(zd, @"size", -2));
-        MotionsSetFloat(info, zoomInfoCls, @"duration", MotionsFloat(zd, @"zoomDuration", -1));
-        MotionsSetBool(info, zoomInfoCls, @"isRelative", MotionsBool(zd, @"isRelative", YES));
-        MotionsSetFloat(info, zoomInfoCls, @"focusSpeed", MotionsFloat(zd, @"focusSpeed", 0.2f));
-        MotionsSetEase(info, zoomInfoCls, @"easeType", MotionsString(zd, @"easeType", @"Unset"));
-        MotionsSetField(template, [IL2CppBridge classOfInstance:template], @"zoomInfo", &info);
+        MotionsSetBool(info, zoomInfoCls, "SetZoomAttacker", MotionsBool(zd, @"attacker", YES));
+        MotionsSetBool(info, zoomInfoCls, "SetZoomTargets", MotionsBool(zd, @"targets", YES));
+        MotionsSetFloat(info, zoomInfoCls, "SetZoomBetweenPoint", MotionsFloat(zd, @"between", 0));
+        MotionsSetFloat(info, zoomInfoCls, "AxizY", MotionsFloat(zd, @"axisY", 0));
+        MotionsSetFloat(info, zoomInfoCls, "size", MotionsFloat(zd, @"size", -2));
+        MotionsSetFloat(info, zoomInfoCls, "duration", MotionsFloat(zd, @"zoomDuration", -1));
+        MotionsSetBool(info, zoomInfoCls, "isRelative", MotionsBool(zd, @"isRelative", YES));
+        MotionsSetFloat(info, zoomInfoCls, "focusSpeed", MotionsFloat(zd, @"focusSpeed", 0.2f));
+        MotionsSetEase(info, zoomInfoCls, "easeType", MotionsString(zd, @"easeType", @"Unset"));
+        MotionsSetField(template, [IL2CppBridge classOfInstance:template], "zoomInfo", &info);
         added++;
     }
     if (added > 0) MLog([NSString stringWithFormat:@"added %d camera zoom clip(s)", added]);
@@ -837,11 +1085,11 @@ static void MotionsAddRotateClips(void *timeline, void *timelineCls, void *track
         void *info = MotionsNewObjectClass(rotateInfoCls);
         if (!info) continue;
         MotionsVector angle = MotionsVectorFromJSON(rd[@"targetAngle"]);
-        MotionsSetField(info, rotateInfoCls, @"targetAngle", &angle);
-        MotionsSetFloat(info, rotateInfoCls, @"duration", (float)clipDuration);
-        MotionsSetFloat(info, rotateInfoCls, @"focusRotateSpeed", MotionsFloat(rd, @"focusRotateSpeed", 0));
-        MotionsSetEase(info, rotateInfoCls, @"easeType", MotionsString(rd, @"easeType", @"Unset"));
-        MotionsSetField(template, [IL2CppBridge classOfInstance:template], @"rotateInfo", &info);
+        MotionsSetField(info, rotateInfoCls, "targetAngle", &angle);
+        MotionsSetFloat(info, rotateInfoCls, "duration", (float)clipDuration);
+        MotionsSetFloat(info, rotateInfoCls, "focusRotateSpeed", MotionsFloat(rd, @"focusRotateSpeed", 0));
+        MotionsSetEase(info, rotateInfoCls, "easeType", MotionsString(rd, @"easeType", @"Unset"));
+        MotionsSetField(template, [IL2CppBridge classOfInstance:template], "rotateInfo", &info);
         added++;
     }
     if (added > 0) MLog([NSString stringWithFormat:@"added %d camera rotate clip(s)", added]);
@@ -904,9 +1152,9 @@ static void *MotionsBuildTimeline(NSString *name, NSDictionary *coin, NSString *
                 if (!marker || !hitInfoCls) continue;
                 void *info = MotionsNewObjectClass(hitInfoCls);
                 if (!info) continue;
-                MotionsSetFloat(info, hitInfoCls, @"isNextMotionCoinDelay", MotionsFloat(hc, @"isNextMotionCoinDelay", 0));
-                MotionsSetBool(info, hitInfoCls, @"isCanNextMotion", NO);
-                MotionsSetField(marker, [IL2CppBridge classOfInstance:marker], @"hitCheakerInfo", &info);
+                MotionsSetFloat(info, hitInfoCls, "isNextMotionCoinDelay", MotionsFloat(hc, @"isNextMotionCoinDelay", 0));
+                MotionsSetBool(info, hitInfoCls, "isCanNextMotion", NO);
+                MotionsSetField(marker, [IL2CppBridge classOfInstance:marker], "hitCheakerInfo", &info);
             }
             for (NSDictionary *sh in shakes) {
                 if (![sh isKindOfClass:NSDictionary.class]) continue;
@@ -914,11 +1162,11 @@ static void *MotionsBuildTimeline(NSString *name, NSDictionary *coin, NSString *
                 void *marker = MotionsAddMarker(appearanceTrack, trackCls, typeCls, shakeMarkerCls, time);
                 if (!marker) continue;
                 void *mcls = [IL2CppBridge classOfInstance:marker];
-                MotionsSetFloat(marker, mcls, @"duration", MotionsFloat(sh, @"duration", 0));
-                MotionsSetFloat(marker, mcls, @"strength", MotionsFloat(sh, @"strength", 0.25f));
-                MotionsSetInt(marker, mcls, @"vibrato", MotionsInt(sh, @"vibrato", 120));
-                MotionsSetFloat(marker, mcls, @"randomness", MotionsFloat(sh, @"randomness", 90));
-                MotionsSetBool(marker, mcls, @"fadeOut", MotionsBool(sh, @"fadeOut", YES));
+                MotionsSetFloat(marker, mcls, "duration", MotionsFloat(sh, @"duration", 0));
+                MotionsSetFloat(marker, mcls, "strength", MotionsFloat(sh, @"strength", 0.25f));
+                MotionsSetInt(marker, mcls, "vibrato", MotionsInt(sh, @"vibrato", 120));
+                MotionsSetFloat(marker, mcls, "randomness", MotionsFloat(sh, @"randomness", 90));
+                MotionsSetBool(marker, mcls, "fadeOut", MotionsBool(sh, @"fadeOut", YES));
             }
         }
     }
@@ -1045,6 +1293,9 @@ void zs_motions_install(void) {
         gMotionSpecs = [NSMutableDictionary dictionary];
         gAppearanceVFX = [NSMutableDictionary dictionary];
         gSpriteMotions = [NSMutableDictionary dictionary];
+        gSpriteMotionSpecs = [NSMutableDictionary dictionary];
+        gProps = [NSMutableDictionary dictionary];
+        gSpriteMotionAppearances = [NSMutableSet set];
         gDashboardBundles = [NSMutableDictionary dictionary];
         gScreenBundles = [NSMutableDictionary dictionary];
         gProduceBundles = [NSMutableDictionary dictionary];
