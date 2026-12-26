@@ -40,6 +40,83 @@ static NSString * const kResponseKey = @"zsjit-response";
 - (void)setRequestInterruptionBlock:(void (^)(NSUUID *uuid))block;
 @end
 
+@interface ZSJitPortDiscovery : NSObject <NSNetServiceBrowserDelegate, NSNetServiceDelegate>
+@property (nonatomic, strong) NSNetServiceBrowser *browser;
+@property (nonatomic, strong) NSMutableArray<NSNetService *> *services;
+@property (nonatomic, copy) NSString *deviceAddress;
+@property (nonatomic, copy) void (^completion)(uint16_t port, NSString *name);
+@property (nonatomic, assign) uint16_t candidatePort;
+@property (nonatomic, copy) NSString *candidateName;
+@property (nonatomic, assign) BOOL finished;
+- (void)startWithDeviceAddress:(NSString *)address timeout:(NSTimeInterval)timeout completion:(void (^)(uint16_t port, NSString *name))completion;
+@end
+
+@implementation ZSJitPortDiscovery
+
+- (void)startWithDeviceAddress:(NSString *)address timeout:(NSTimeInterval)timeout completion:(void (^)(uint16_t, NSString *))completion {
+    self.deviceAddress = address;
+    self.completion = completion;
+    self.services = [NSMutableArray array];
+    self.browser = [NSNetServiceBrowser new];
+    self.browser.delegate = self;
+    [self.browser searchForServicesOfType:@"_remotepairing._tcp." inDomain:@"local."];
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(timeout * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [weakSelf finishWithPort:weakSelf.candidatePort name:weakSelf.candidateName];
+    });
+}
+
+- (void)netServiceBrowser:(NSNetServiceBrowser *)browser didFindService:(NSNetService *)service moreComing:(BOOL)moreComing {
+    if (self.finished) return;
+    [self.services addObject:service];
+    service.delegate = self;
+    [service resolveWithTimeout:2.0];
+}
+
+- (void)netServiceBrowser:(NSNetServiceBrowser *)browser didNotSearch:(NSDictionary<NSString *, NSNumber *> *)errorDict {
+    ZLog(@"[ZSJitHelper] RemotePairing Bonjour browse failed: %@", errorDict);
+    [self finishWithPort:0 name:nil];
+}
+
+- (void)netServiceDidResolveAddress:(NSNetService *)sender {
+    if (self.finished) return;
+    NSInteger port = sender.port;
+    if (port <= 0 || port > 65535) return;
+    if (self.deviceAddress.length > 0 && [self service:sender containsAddress:self.deviceAddress]) {
+        [self finishWithPort:(uint16_t)port name:sender.name];
+        return;
+    }
+    if (self.candidatePort == 0) {
+        self.candidatePort = (uint16_t)port;
+        self.candidateName = sender.name;
+    }
+}
+
+- (BOOL)service:(NSNetService *)service containsAddress:(NSString *)address {
+    for (NSData *data in service.addresses) {
+        if (![data isKindOfClass:NSData.class] || data.length < sizeof(struct sockaddr)) continue;
+        const struct sockaddr *sa = (const struct sockaddr *)data.bytes;
+        if (sa->sa_family != AF_INET) continue;
+        const struct sockaddr_in *sin = (const struct sockaddr_in *)data.bytes;
+        char text[INET_ADDRSTRLEN] = {0};
+        if (inet_ntop(AF_INET, &sin->sin_addr, text, sizeof(text)) && strcmp(text, address.UTF8String) == 0) return YES;
+    }
+    return NO;
+}
+
+- (void)finishWithPort:(uint16_t)port name:(NSString *)name {
+    if (self.finished) return;
+    self.finished = YES;
+    [self.browser stop];
+    for (NSNetService *service in self.services) [service stop];
+    [self.services removeAllObjects];
+    void (^completion)(uint16_t, NSString *) = self.completion;
+    self.completion = nil;
+    if (completion) completion(port, name);
+}
+
+@end
+
 typedef struct MadeiraRPPairing MadeiraRPPairing;
 typedef void (*MadeiraRPPairingPinCallback)(const char *pin, void *context);
 
@@ -516,8 +593,7 @@ static void ZSJitPinCallback(const char *pin, void *context) {
     }];
 }
 
-+ (void)enableJitWithCompletion:(void (^)(BOOL success, NSString *message))completion {
-    if (!completion) return;
++ (void)sendEnableRequestWithPort:(uint16_t)rsdPort completion:(void (^)(BOOL success, NSString *message))completion {
     NSData *script = [self jitScriptData];
     if (script.length == 0) {
         completion(NO, @"The embedded JIT script is missing.");
@@ -534,10 +610,8 @@ static void ZSJitPinCallback(const char *pin, void *context) {
     request[@"pairingData"] = [pairing base64EncodedStringWithOptions:0];
     request[@"scriptBase64"] = [script base64EncodedStringWithOptions:0];
     request[@"deviceAddress"] = [self deviceAddress];
-    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
-    NSInteger rsdPort = [defaults integerForKey:@"ZSJitRsdPort"];
-    if (rsdPort > 0 && rsdPort <= 65535) request[@"rsdPort"] = @(rsdPort);
-    ZLog(@"[ZSJitHelper] requesting JIT enable for pid %d via %@", getpid(), [self deviceAddress]);
+    if (rsdPort > 0) request[@"rsdPort"] = @(rsdPort);
+    ZLog(@"[ZSJitHelper] requesting JIT enable for pid %d via %@:%u", getpid(), [self deviceAddress], (unsigned)(rsdPort > 0 ? rsdPort : 49152));
     [self sendRequest:request completion:^(NSDictionary *response, NSString *error) {
         dispatch_async(dispatch_get_main_queue(), ^{
             if (error) {
@@ -549,6 +623,30 @@ static void ZSJitPinCallback(const char *pin, void *context) {
             }
         });
     }];
+}
+
++ (void)enableJitWithCompletion:(void (^)(BOOL success, NSString *message))completion {
+    if (!completion) return;
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    NSInteger manualPort = [defaults integerForKey:@"ZSJitRsdPort"];
+    if (manualPort > 0 && manualPort <= 65535) {
+        [self sendEnableRequestWithPort:(uint16_t)manualPort completion:completion];
+        return;
+    }
+    ZSJitPortDiscovery *discovery = [ZSJitPortDiscovery new];
+    __block ZSJitPortDiscovery *keepAlive = discovery;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [discovery startWithDeviceAddress:[self deviceAddress] timeout:3.0 completion:^(uint16_t port, NSString *name) {
+            (void)keepAlive;
+            keepAlive = nil;
+            if (port > 0) {
+                ZLog(@"[ZSJitHelper] discovered RemotePairing port %u (%@)", (unsigned)port, name ?: @"?");
+            } else {
+                ZLog(@"[ZSJitHelper] could not discover the RemotePairing port; using 49152");
+            }
+            [self sendEnableRequestWithPort:port completion:completion];
+        }];
+    });
 }
 
 + (BOOL)advertiseSession:(MadeiraRPPairing *)session {

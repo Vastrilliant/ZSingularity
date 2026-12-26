@@ -16,7 +16,7 @@ const TRUE_KEYS = [
 const LOCATION_KEYS = ["NSLocationWhenInUseUsageDescription", "NSLocationAlwaysAndWhenInUseUsageDescription"];
 const LOCATION_TEXT = "Used by the Keep Alive developer tool to prevent suspension during testing.";
 const LOCAL_NETWORK_TEXT = "Used to announce the ZSingularity JIT pairing service on the local network.";
-const BONJOUR_SERVICE = "_remotepairing-pairable-host._tcp";
+const BONJOUR_SERVICES = ["_remotepairing-pairable-host._tcp", "_remotepairing._tcp"];
 const SIGNATURE_KEY = "ZSInjectionSignature";
 const SIGNATURE_VALUE = "ZSPortal.v1";
 const DYLIB_NAME = "ZSingularity.dylib";
@@ -78,7 +78,9 @@ export async function inject(ipa, payload, opts = {}) {
   root.set("NSLocalNetworkUsageDescription", LOCAL_NETWORK_TEXT);
   const existingBonjour = root.get("NSBonjourServices");
   const bonjour = Array.isArray(existingBonjour) ? existingBonjour.slice() : [];
-  if (!bonjour.includes(BONJOUR_SERVICE)) bonjour.push(BONJOUR_SERVICE);
+  for (const service of BONJOUR_SERVICES) {
+    if (!bonjour.includes(service)) bonjour.push(service);
+  }
   log("Info.plist NSBonjourServices: " + JSON.stringify(existingBonjour) + " -> " + JSON.stringify(bonjour));
   root.set("NSBonjourServices", bonjour);
   log("Info.plist " + SIGNATURE_KEY + ": " + JSON.stringify(root.get(SIGNATURE_KEY)) + " -> " + SIGNATURE_VALUE);
