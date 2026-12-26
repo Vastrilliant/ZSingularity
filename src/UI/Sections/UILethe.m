@@ -126,6 +126,7 @@ static const CGFloat kZSLetheDeleteGap = 8;
 @property (nonatomic, strong) id pairingObserver;
 @property (nonatomic, strong) ZSJitPairingPicker *pairingPicker;
 @property (nonatomic, strong) UIButton *jitButton;
+@property (nonatomic, strong) UIButton *jitAddressButton;
 @property (nonatomic, strong) UILabel *jitLabel;
 @property (nonatomic, strong) UIButton *updateButton;
 @property (nonatomic, strong) UILabel *updateLabel;
@@ -144,7 +145,9 @@ static const CGFloat kZSLetheDeleteGap = 8;
 
     self.jitButton = zs_make_grouped_action_button(@"Enable JIT", [UIColor colorWithRed:0.55 green:0.42 blue:1.0 alpha:1.0]);
     [self.jitButton addTarget:self action:@selector(enableJitTapped) forControlEvents:UIControlEventTouchUpInside];
-    UIView *jitCard = zs_make_grouped_action_card(@[self.jitButton]);
+    self.jitAddressButton = zs_make_grouped_action_button(@"JIT Device Address", [UIColor colorWithRed:0.55 green:0.42 blue:1.0 alpha:1.0]);
+    [self.jitAddressButton addTarget:self action:@selector(editJitAddressTapped) forControlEvents:UIControlEventTouchUpInside];
+    UIView *jitCard = zs_make_grouped_action_card(@[self.jitButton, self.jitAddressButton]);
     jitCard.layer.borderWidth = 1;
     jitCard.layer.borderColor = [zs_accent_green_color() colorWithAlphaComponent:0.2].CGColor;
     [self addArrangedSubview:jitCard];
@@ -255,6 +258,7 @@ static const CGFloat kZSLetheDeleteGap = 8;
 - (void)refreshJitState {
     BOOL acquired = [LetheInterpLoader jitAcquired];
     [self.jitButton setTitle:acquired ? @"JIT Enabled" : @"Enable JIT" forState:UIControlStateNormal];
+    [self.jitAddressButton setTitle:[NSString stringWithFormat:@"JIT Device Address: %@", [ZSJitHelper deviceAddress]] forState:UIControlStateNormal];
     NSString *error = [LetheInterpLoader jitLastError];
     NSString *pin = [ZSJitHelper pairingPin];
     if (acquired) {
@@ -284,9 +288,9 @@ static const CGFloat kZSLetheDeleteGap = 8;
             ZSLetheModsView *strongSelf = weakSelf;
             if (!strongSelf || [LetheInterpLoader jitAcquired] || [ZSJitHelper pairingInProgress]) return;
             if (vpn == ZSJitLoopbackStatusMissing) {
-                strongSelf.jitLabel.text = [NSString stringWithFormat:@"JIT: not enabled — LocalDevVPN is not connected (%@). Connect LocalDevVPN before enabling JIT.", detail ?: @"10.7.0.1 is unreachable"];
+                strongSelf.jitLabel.text = [NSString stringWithFormat:@"JIT: not enabled — LocalDevVPN is not routing %@ (%@). Connect LocalDevVPN; on iOS 26.4+ set LocalDevVPN's IPs inside your Wi-Fi subnet.", [ZSJitHelper deviceAddress], detail ?: @"unreachable"];
             } else if (vpn == ZSJitLoopbackStatusBlocked) {
-                strongSelf.jitLabel.text = [NSString stringWithFormat:@"JIT: not enabled — LocalDevVPN is present, but the probe was blocked (%@). Allow Local Network for this app in Settings > Privacy & Security > Local Network. Enable JIT will still try.", detail ?: @"unknown"];
+                strongSelf.jitLabel.text = [NSString stringWithFormat:@"JIT: not enabled — LocalDevVPN is present, but connecting to %@ was blocked (%@). On iOS 26.4+ set LocalDevVPN's device and tunnel IPs inside your Wi-Fi subnet (same mask as your router) and enter the tunnel IP in JIT Device Address.", [ZSJitHelper deviceAddress], detail ?: @"unknown"];
             }
         });
     });
@@ -346,6 +350,32 @@ static const CGFloat kZSLetheDeleteGap = 8;
         strongSelf.jitButton.enabled = YES;
         [strongSelf refreshJitState];
     }];
+}
+
+- (void)editJitAddressTapped {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"JIT Device Address"
+                                                                   message:@"The loopback VPN address StikJIT connects to (default 10.7.0.1). On iOS 26.4+, set LocalDevVPN's device and tunnel IPs inside your Wi-Fi subnet and enter the tunnel IP here."
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *textField) {
+        textField.text = [ZSJitHelper deviceAddress];
+        textField.keyboardType = UIKeyboardTypeNumbersAndPunctuation;
+        textField.autocorrectionType = UITextAutocorrectionTypeNo;
+    }];
+    __weak typeof(self) weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Save" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        NSString *address = alert.textFields.firstObject.text;
+        if (![ZSJitHelper isValidIPv4Address:address]) {
+            [weakSelf showJitAlertWithTitle:@"Invalid Address" message:@"Enter an IPv4 address such as 10.7.0.1."];
+            return;
+        }
+        [ZSJitHelper setDeviceAddress:address];
+        [LetheInterpLoader clearJitMessage];
+        [weakSelf refreshJitState];
+    }]];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [zs_key_window().rootViewController presentViewController:alert animated:YES completion:nil];
+    });
 }
 
 - (void)checkDllUpdates {

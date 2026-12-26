@@ -16,6 +16,7 @@ struct ZSJitRequest: Codable, Sendable {
     let pairingData: Data?
     let scriptBase64: String?
     let rsdPort: UInt16?
+    let deviceAddress: String?
 
     struct Response: Codable, Sendable {
         static let responseKey = "zsjit-response"
@@ -43,8 +44,9 @@ private enum ZSJitHelperWork {
             try pairingData.write(to: pairingURL, options: .atomic)
             defer { try? manager.removeItem(at: pairingURL) }
 
-            let configuration = request.rsdPort.map { StikJIT.Configuration(rsdPort: $0) } ?? .default
-            NSLog("[ZSJitHelper] operation=%@ port=%d", request.operation, Int(configuration.rsdPort))
+            let configuration = StikJIT.Configuration(deviceAddress: request.deviceAddress ?? "10.7.0.1",
+                                                      rsdPort: request.rsdPort ?? 49152)
+            NSLog("[ZSJitHelper] operation=%@ address=%@ port=%d", request.operation, configuration.deviceAddress, Int(configuration.rsdPort))
 
             if request.operation == "prepare" {
                 let readiness = StikJIT.prepareDevice(pairingFile: pairingURL, paths: paths, configuration: configuration,

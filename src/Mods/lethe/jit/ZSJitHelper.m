@@ -73,7 +73,8 @@ static BOOL gHasPairingBackgroundTask;
 static BOOL gPairingKeepAliveStarted;
 static NSString *gPairingFailureReason;
 
-static NSString * const kLocalDevVPNAddress = @"10.7.0.1";
+static NSString * const kDeviceAddressDefaultsKey = @"ZSJitDeviceAddress";
+static NSString * const kDefaultDeviceAddress = @"10.7.0.1";
 static const uint16_t kLocalDevVPNPort = 62078;
 
 static NSString *ZSJitInterfaceNameForAddress(struct in_addr address) {
@@ -92,13 +93,14 @@ static NSString *ZSJitInterfaceNameForAddress(struct in_addr address) {
     return name;
 }
 
-static BOOL ZSJitRouteToTarget(NSString **outInterface, NSString **outAddress) {
+static BOOL ZSJitRouteToTarget(NSString *targetAddress, NSString **outInterface, NSString **outAddress) {
+    if (targetAddress.length == 0) return NO;
     struct sockaddr_in target;
     memset(&target, 0, sizeof(target));
     target.sin_len = sizeof(target);
     target.sin_family = AF_INET;
     target.sin_port = htons(kLocalDevVPNPort);
-    if (inet_pton(AF_INET, kLocalDevVPNAddress.UTF8String, &target.sin_addr) != 1) return NO;
+    if (inet_pton(AF_INET, targetAddress.UTF8String, &target.sin_addr) != 1) return NO;
     int fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (fd < 0) return NO;
     BOOL ok = NO;
@@ -119,9 +121,9 @@ static BOOL ZSJitRouteToTarget(NSString **outInterface, NSString **outAddress) {
     return ok;
 }
 
-static NSString *ZSJitConnectFailure(NSString *iface, NSString *address, int code) {
+static NSString *ZSJitConnectFailure(NSString *target, NSString *iface, NSString *address, int code) {
     if (code == EPERM) {
-        return [NSString stringWithFormat:@"Local Network access blocked connecting to %@ via %@ %@ (Operation not permitted)", kLocalDevVPNAddress, iface, address];
+        return [NSString stringWithFormat:@"connecting to %@ via %@ %@ was blocked (Operation not permitted); on iOS 26.4+ LocalDevVPN's IPs must be inside your Wi-Fi subnet", target, iface, address];
     }
     return [NSString stringWithFormat:@"connect failed via %@: %s", iface, strerror(code)];
 }
@@ -329,12 +331,32 @@ static void ZSJitPinCallback(const char *pin, void *context) {
     return gPairingPin;
 }
 
++ (NSString *)deviceAddress {
+    NSString *stored = [NSUserDefaults.standardUserDefaults stringForKey:kDeviceAddressDefaultsKey];
+    return [self isValidIPv4Address:stored] ? stored : kDefaultDeviceAddress;
+}
+
++ (void)setDeviceAddress:(NSString *)address {
+    NSString *trimmed = [address stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    if ([self isValidIPv4Address:trimmed]) [defaults setObject:trimmed forKey:kDeviceAddressDefaultsKey];
+    else [defaults removeObjectForKey:kDeviceAddressDefaultsKey];
+    [NSNotificationCenter.defaultCenter postNotificationName:ZSJitPairingDidChangeNotification object:nil];
+}
+
++ (BOOL)isValidIPv4Address:(NSString *)address {
+    if (![address isKindOfClass:NSString.class] || address.length == 0) return NO;
+    struct in_addr parsed;
+    return inet_pton(AF_INET, address.UTF8String, &parsed) == 1;
+}
+
 + (ZSJitLoopbackStatus)loopbackVPNStatusWithDetail:(NSString * _Nullable * _Nullable)outDetail {
     if (outDetail) *outDetail = nil;
+    NSString *targetAddress = [self deviceAddress];
     NSString *iface = nil;
     NSString *address = nil;
-    if (!ZSJitRouteToTarget(&iface, &address)) {
-        if (outDetail) *outDetail = @"no route to 10.7.0.1";
+    if (!ZSJitRouteToTarget(targetAddress, &iface, &address)) {
+        if (outDetail) *outDetail = [NSString stringWithFormat:@"no route to %@", targetAddress];
         return ZSJitLoopbackStatusMissing;
     }
     BOOL isVPN = [iface hasPrefix:@"utun"] || [iface hasPrefix:@"ipsec"] || [iface hasPrefix:@"ppp"];
@@ -342,16 +364,12 @@ static void ZSJitPinCallback(const char *pin, void *context) {
         if (outDetail) *outDetail = [NSString stringWithFormat:@"routed via %@ %@, not a VPN", iface, address];
         return ZSJitLoopbackStatusMissing;
     }
-    if (![address hasPrefix:@"10.7."]) {
-        if (outDetail) *outDetail = [NSString stringWithFormat:@"routed via %@ %@, another VPN, not LocalDevVPN", iface, address];
-        return ZSJitLoopbackStatusMissing;
-    }
     struct sockaddr_in target;
     memset(&target, 0, sizeof(target));
     target.sin_len = sizeof(target);
     target.sin_family = AF_INET;
     target.sin_port = htons(kLocalDevVPNPort);
-    inet_pton(AF_INET, kLocalDevVPNAddress.UTF8String, &target.sin_addr);
+    inet_pton(AF_INET, targetAddress.UTF8String, &target.sin_addr);
     int fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (fd < 0) {
         if (outDetail) *outDetail = @"could not open a socket";
@@ -375,18 +393,18 @@ static void ZSJitPinCallback(const char *pin, void *context) {
             socklen_t len = sizeof(err);
             getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len);
             connected = err == 0;
-            if (!connected) failure = ZSJitConnectFailure(iface, address, err);
+            if (!connected) failure = ZSJitConnectFailure(targetAddress, iface, address, err);
         } else if (ready == 0) {
-            failure = [NSString stringWithFormat:@"timed out connecting to %@ via %@ %@", kLocalDevVPNAddress, iface, address];
+            failure = [NSString stringWithFormat:@"timed out connecting to %@ via %@ %@", targetAddress, iface, address];
         } else {
-            failure = ZSJitConnectFailure(iface, address, errno);
+            failure = ZSJitConnectFailure(targetAddress, iface, address, errno);
         }
     } else if (!connected) {
-        failure = ZSJitConnectFailure(iface, address, errno);
+        failure = ZSJitConnectFailure(targetAddress, iface, address, errno);
     }
     close(fd);
     if (connected) {
-        if (outDetail) *outDetail = [NSString stringWithFormat:@"connected via %@ %@", iface, address];
+        if (outDetail) *outDetail = [NSString stringWithFormat:@"connected to %@ via %@ %@", targetAddress, iface, address];
         return ZSJitLoopbackStatusReachable;
     }
     if (outDetail) *outDetail = failure ?: @"LocalDevVPN did not answer";
@@ -515,10 +533,11 @@ static void ZSJitPinCallback(const char *pin, void *context) {
     request[@"targetPID"] = @(getpid());
     request[@"pairingData"] = [pairing base64EncodedStringWithOptions:0];
     request[@"scriptBase64"] = [script base64EncodedStringWithOptions:0];
+    request[@"deviceAddress"] = [self deviceAddress];
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     NSInteger rsdPort = [defaults integerForKey:@"ZSJitRsdPort"];
     if (rsdPort > 0 && rsdPort <= 65535) request[@"rsdPort"] = @(rsdPort);
-    ZLog(@"[ZSJitHelper] requesting JIT enable for pid %d", getpid());
+    ZLog(@"[ZSJitHelper] requesting JIT enable for pid %d via %@", getpid(), [self deviceAddress]);
     [self sendRequest:request completion:^(NSDictionary *response, NSString *error) {
         dispatch_async(dispatch_get_main_queue(), ^{
             if (error) {

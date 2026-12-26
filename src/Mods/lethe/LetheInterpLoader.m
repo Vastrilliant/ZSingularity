@@ -131,7 +131,7 @@ static NSString *LMMD5HexOfFile(NSString *path) {
         ZSJitLoopbackStatus vpn = [ZSJitHelper loopbackVPNStatusWithDetail:&detail];
         dispatch_async(dispatch_get_main_queue(), ^{
             if (vpn == ZSJitLoopbackStatusMissing) {
-                NSString *message = [NSString stringWithFormat:@"LocalDevVPN is not connected (%@). Connect LocalDevVPN and try again.", detail ?: @"10.7.0.1 is unreachable"];
+                NSString *message = [NSString stringWithFormat:@"LocalDevVPN is not connected or not routing %@ (%@). Connect LocalDevVPN and try again.", [ZSJitHelper deviceAddress], detail ?: @"unreachable"];
                 gLastJitMessage = message;
                 ZLog(@"[LetheInterp] %@", message);
                 [NSNotificationCenter.defaultCenter postNotificationName:ZSJitPairingDidChangeNotification object:nil];

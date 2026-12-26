@@ -23,6 +23,9 @@ typedef NS_ENUM(NSInteger, ZSJitLoopbackStatus) {
 + (void)clearPairing;
 + (BOOL)pairingInProgress;
 + (nullable NSString *)pairingPin;
++ (NSString *)deviceAddress;
++ (void)setDeviceAddress:(NSString *)address;
++ (BOOL)isValidIPv4Address:(NSString *)address;
 + (ZSJitLoopbackStatus)loopbackVPNStatusWithDetail:(NSString * _Nullable * _Nullable)outDetail;
 + (BOOL)loopbackVPNPresentWithDetail:(NSString * _Nullable * _Nullable)outDetail;
 + (void)beginPairingWithCompletion:(void (^)(BOOL success, NSString *message))completion;
