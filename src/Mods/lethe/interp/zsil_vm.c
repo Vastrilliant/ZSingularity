@@ -144,10 +144,16 @@ ZsilStatus zsil_host_invoke(ZsilVm *vm, ZsilMethodInst *inst, const ZsilValue *t
     void *handle = method->hostHandle;
     if (!handle) {
         ZsilClass *owner = method->owner;
-        if (!owner || owner->kind != ZSIL_CLASS_HOST || !owner->hostHandle) return ZSIL_ERR_NOT_FOUND;
+        if (!owner || owner->kind != ZSIL_CLASS_HOST || !owner->hostHandle) {
+            zsil_set_error(vm, "method not available in IL2CPP: %s.%s/%d", owner && owner->typeName ? owner->typeName : "?", method->name ? method->name : "?", inst->paramCount);
+            return ZSIL_ERR_NOT_FOUND;
+        }
         if (!vm->host.resolve_method) return ZSIL_ERR_HOST;
         st = vm->host.resolve_method(vm->host.user, owner->hostHandle, method->name, &sig, &handle);
-        if (st != ZSIL_OK || !handle) return st != ZSIL_OK ? st : ZSIL_ERR_NOT_FOUND;
+        if (st != ZSIL_OK || !handle) {
+            zsil_set_error(vm, "host method not found: %s.%s/%d", owner->typeName ? owner->typeName : "?", method->name ? method->name : "?", inst->paramCount);
+            return st != ZSIL_OK ? st : ZSIL_ERR_NOT_FOUND;
+        }
         method->hostHandle = handle;
     }
     if (inst->methodArgCount > 0) {

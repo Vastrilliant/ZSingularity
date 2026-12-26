@@ -81,6 +81,102 @@ void zsil_hook_stub_28(void);
 void zsil_hook_stub_29(void);
 void zsil_hook_stub_30(void);
 void zsil_hook_stub_31(void);
+void zsil_hook_stub_32(void);
+void zsil_hook_stub_33(void);
+void zsil_hook_stub_34(void);
+void zsil_hook_stub_35(void);
+void zsil_hook_stub_36(void);
+void zsil_hook_stub_37(void);
+void zsil_hook_stub_38(void);
+void zsil_hook_stub_39(void);
+void zsil_hook_stub_40(void);
+void zsil_hook_stub_41(void);
+void zsil_hook_stub_42(void);
+void zsil_hook_stub_43(void);
+void zsil_hook_stub_44(void);
+void zsil_hook_stub_45(void);
+void zsil_hook_stub_46(void);
+void zsil_hook_stub_47(void);
+void zsil_hook_stub_48(void);
+void zsil_hook_stub_49(void);
+void zsil_hook_stub_50(void);
+void zsil_hook_stub_51(void);
+void zsil_hook_stub_52(void);
+void zsil_hook_stub_53(void);
+void zsil_hook_stub_54(void);
+void zsil_hook_stub_55(void);
+void zsil_hook_stub_56(void);
+void zsil_hook_stub_57(void);
+void zsil_hook_stub_58(void);
+void zsil_hook_stub_59(void);
+void zsil_hook_stub_60(void);
+void zsil_hook_stub_61(void);
+void zsil_hook_stub_62(void);
+void zsil_hook_stub_63(void);
+void zsil_hook_stub_64(void);
+void zsil_hook_stub_65(void);
+void zsil_hook_stub_66(void);
+void zsil_hook_stub_67(void);
+void zsil_hook_stub_68(void);
+void zsil_hook_stub_69(void);
+void zsil_hook_stub_70(void);
+void zsil_hook_stub_71(void);
+void zsil_hook_stub_72(void);
+void zsil_hook_stub_73(void);
+void zsil_hook_stub_74(void);
+void zsil_hook_stub_75(void);
+void zsil_hook_stub_76(void);
+void zsil_hook_stub_77(void);
+void zsil_hook_stub_78(void);
+void zsil_hook_stub_79(void);
+void zsil_hook_stub_80(void);
+void zsil_hook_stub_81(void);
+void zsil_hook_stub_82(void);
+void zsil_hook_stub_83(void);
+void zsil_hook_stub_84(void);
+void zsil_hook_stub_85(void);
+void zsil_hook_stub_86(void);
+void zsil_hook_stub_87(void);
+void zsil_hook_stub_88(void);
+void zsil_hook_stub_89(void);
+void zsil_hook_stub_90(void);
+void zsil_hook_stub_91(void);
+void zsil_hook_stub_92(void);
+void zsil_hook_stub_93(void);
+void zsil_hook_stub_94(void);
+void zsil_hook_stub_95(void);
+void zsil_hook_stub_96(void);
+void zsil_hook_stub_97(void);
+void zsil_hook_stub_98(void);
+void zsil_hook_stub_99(void);
+void zsil_hook_stub_100(void);
+void zsil_hook_stub_101(void);
+void zsil_hook_stub_102(void);
+void zsil_hook_stub_103(void);
+void zsil_hook_stub_104(void);
+void zsil_hook_stub_105(void);
+void zsil_hook_stub_106(void);
+void zsil_hook_stub_107(void);
+void zsil_hook_stub_108(void);
+void zsil_hook_stub_109(void);
+void zsil_hook_stub_110(void);
+void zsil_hook_stub_111(void);
+void zsil_hook_stub_112(void);
+void zsil_hook_stub_113(void);
+void zsil_hook_stub_114(void);
+void zsil_hook_stub_115(void);
+void zsil_hook_stub_116(void);
+void zsil_hook_stub_117(void);
+void zsil_hook_stub_118(void);
+void zsil_hook_stub_119(void);
+void zsil_hook_stub_120(void);
+void zsil_hook_stub_121(void);
+void zsil_hook_stub_122(void);
+void zsil_hook_stub_123(void);
+void zsil_hook_stub_124(void);
+void zsil_hook_stub_125(void);
+void zsil_hook_stub_126(void);
+void zsil_hook_stub_127(void);
 
 static void *const gHookStubs[ZSIL_HOOK_STUB_COUNT] = {
     (void *)&zsil_hook_stub_0, (void *)&zsil_hook_stub_1, (void *)&zsil_hook_stub_2, (void *)&zsil_hook_stub_3,
@@ -91,6 +187,30 @@ static void *const gHookStubs[ZSIL_HOOK_STUB_COUNT] = {
     (void *)&zsil_hook_stub_20, (void *)&zsil_hook_stub_21, (void *)&zsil_hook_stub_22, (void *)&zsil_hook_stub_23,
     (void *)&zsil_hook_stub_24, (void *)&zsil_hook_stub_25, (void *)&zsil_hook_stub_26, (void *)&zsil_hook_stub_27,
     (void *)&zsil_hook_stub_28, (void *)&zsil_hook_stub_29, (void *)&zsil_hook_stub_30, (void *)&zsil_hook_stub_31,
+    (void *)&zsil_hook_stub_32, (void *)&zsil_hook_stub_33, (void *)&zsil_hook_stub_34, (void *)&zsil_hook_stub_35,
+    (void *)&zsil_hook_stub_36, (void *)&zsil_hook_stub_37, (void *)&zsil_hook_stub_38, (void *)&zsil_hook_stub_39,
+    (void *)&zsil_hook_stub_40, (void *)&zsil_hook_stub_41, (void *)&zsil_hook_stub_42, (void *)&zsil_hook_stub_43,
+    (void *)&zsil_hook_stub_44, (void *)&zsil_hook_stub_45, (void *)&zsil_hook_stub_46, (void *)&zsil_hook_stub_47,
+    (void *)&zsil_hook_stub_48, (void *)&zsil_hook_stub_49, (void *)&zsil_hook_stub_50, (void *)&zsil_hook_stub_51,
+    (void *)&zsil_hook_stub_52, (void *)&zsil_hook_stub_53, (void *)&zsil_hook_stub_54, (void *)&zsil_hook_stub_55,
+    (void *)&zsil_hook_stub_56, (void *)&zsil_hook_stub_57, (void *)&zsil_hook_stub_58, (void *)&zsil_hook_stub_59,
+    (void *)&zsil_hook_stub_60, (void *)&zsil_hook_stub_61, (void *)&zsil_hook_stub_62, (void *)&zsil_hook_stub_63,
+    (void *)&zsil_hook_stub_64, (void *)&zsil_hook_stub_65, (void *)&zsil_hook_stub_66, (void *)&zsil_hook_stub_67,
+    (void *)&zsil_hook_stub_68, (void *)&zsil_hook_stub_69, (void *)&zsil_hook_stub_70, (void *)&zsil_hook_stub_71,
+    (void *)&zsil_hook_stub_72, (void *)&zsil_hook_stub_73, (void *)&zsil_hook_stub_74, (void *)&zsil_hook_stub_75,
+    (void *)&zsil_hook_stub_76, (void *)&zsil_hook_stub_77, (void *)&zsil_hook_stub_78, (void *)&zsil_hook_stub_79,
+    (void *)&zsil_hook_stub_80, (void *)&zsil_hook_stub_81, (void *)&zsil_hook_stub_82, (void *)&zsil_hook_stub_83,
+    (void *)&zsil_hook_stub_84, (void *)&zsil_hook_stub_85, (void *)&zsil_hook_stub_86, (void *)&zsil_hook_stub_87,
+    (void *)&zsil_hook_stub_88, (void *)&zsil_hook_stub_89, (void *)&zsil_hook_stub_90, (void *)&zsil_hook_stub_91,
+    (void *)&zsil_hook_stub_92, (void *)&zsil_hook_stub_93, (void *)&zsil_hook_stub_94, (void *)&zsil_hook_stub_95,
+    (void *)&zsil_hook_stub_96, (void *)&zsil_hook_stub_97, (void *)&zsil_hook_stub_98, (void *)&zsil_hook_stub_99,
+    (void *)&zsil_hook_stub_100, (void *)&zsil_hook_stub_101, (void *)&zsil_hook_stub_102, (void *)&zsil_hook_stub_103,
+    (void *)&zsil_hook_stub_104, (void *)&zsil_hook_stub_105, (void *)&zsil_hook_stub_106, (void *)&zsil_hook_stub_107,
+    (void *)&zsil_hook_stub_108, (void *)&zsil_hook_stub_109, (void *)&zsil_hook_stub_110, (void *)&zsil_hook_stub_111,
+    (void *)&zsil_hook_stub_112, (void *)&zsil_hook_stub_113, (void *)&zsil_hook_stub_114, (void *)&zsil_hook_stub_115,
+    (void *)&zsil_hook_stub_116, (void *)&zsil_hook_stub_117, (void *)&zsil_hook_stub_118, (void *)&zsil_hook_stub_119,
+    (void *)&zsil_hook_stub_120, (void *)&zsil_hook_stub_121, (void *)&zsil_hook_stub_122, (void *)&zsil_hook_stub_123,
+    (void *)&zsil_hook_stub_124, (void *)&zsil_hook_stub_125, (void *)&zsil_hook_stub_126, (void *)&zsil_hook_stub_127,
 };
 
 #define ZSIL_HOOK_STUB_ASM(N) \
@@ -137,6 +257,102 @@ ZSIL_HOOK_STUB_ASM(28)
 ZSIL_HOOK_STUB_ASM(29)
 ZSIL_HOOK_STUB_ASM(30)
 ZSIL_HOOK_STUB_ASM(31)
+ZSIL_HOOK_STUB_ASM(32)
+ZSIL_HOOK_STUB_ASM(33)
+ZSIL_HOOK_STUB_ASM(34)
+ZSIL_HOOK_STUB_ASM(35)
+ZSIL_HOOK_STUB_ASM(36)
+ZSIL_HOOK_STUB_ASM(37)
+ZSIL_HOOK_STUB_ASM(38)
+ZSIL_HOOK_STUB_ASM(39)
+ZSIL_HOOK_STUB_ASM(40)
+ZSIL_HOOK_STUB_ASM(41)
+ZSIL_HOOK_STUB_ASM(42)
+ZSIL_HOOK_STUB_ASM(43)
+ZSIL_HOOK_STUB_ASM(44)
+ZSIL_HOOK_STUB_ASM(45)
+ZSIL_HOOK_STUB_ASM(46)
+ZSIL_HOOK_STUB_ASM(47)
+ZSIL_HOOK_STUB_ASM(48)
+ZSIL_HOOK_STUB_ASM(49)
+ZSIL_HOOK_STUB_ASM(50)
+ZSIL_HOOK_STUB_ASM(51)
+ZSIL_HOOK_STUB_ASM(52)
+ZSIL_HOOK_STUB_ASM(53)
+ZSIL_HOOK_STUB_ASM(54)
+ZSIL_HOOK_STUB_ASM(55)
+ZSIL_HOOK_STUB_ASM(56)
+ZSIL_HOOK_STUB_ASM(57)
+ZSIL_HOOK_STUB_ASM(58)
+ZSIL_HOOK_STUB_ASM(59)
+ZSIL_HOOK_STUB_ASM(60)
+ZSIL_HOOK_STUB_ASM(61)
+ZSIL_HOOK_STUB_ASM(62)
+ZSIL_HOOK_STUB_ASM(63)
+ZSIL_HOOK_STUB_ASM(64)
+ZSIL_HOOK_STUB_ASM(65)
+ZSIL_HOOK_STUB_ASM(66)
+ZSIL_HOOK_STUB_ASM(67)
+ZSIL_HOOK_STUB_ASM(68)
+ZSIL_HOOK_STUB_ASM(69)
+ZSIL_HOOK_STUB_ASM(70)
+ZSIL_HOOK_STUB_ASM(71)
+ZSIL_HOOK_STUB_ASM(72)
+ZSIL_HOOK_STUB_ASM(73)
+ZSIL_HOOK_STUB_ASM(74)
+ZSIL_HOOK_STUB_ASM(75)
+ZSIL_HOOK_STUB_ASM(76)
+ZSIL_HOOK_STUB_ASM(77)
+ZSIL_HOOK_STUB_ASM(78)
+ZSIL_HOOK_STUB_ASM(79)
+ZSIL_HOOK_STUB_ASM(80)
+ZSIL_HOOK_STUB_ASM(81)
+ZSIL_HOOK_STUB_ASM(82)
+ZSIL_HOOK_STUB_ASM(83)
+ZSIL_HOOK_STUB_ASM(84)
+ZSIL_HOOK_STUB_ASM(85)
+ZSIL_HOOK_STUB_ASM(86)
+ZSIL_HOOK_STUB_ASM(87)
+ZSIL_HOOK_STUB_ASM(88)
+ZSIL_HOOK_STUB_ASM(89)
+ZSIL_HOOK_STUB_ASM(90)
+ZSIL_HOOK_STUB_ASM(91)
+ZSIL_HOOK_STUB_ASM(92)
+ZSIL_HOOK_STUB_ASM(93)
+ZSIL_HOOK_STUB_ASM(94)
+ZSIL_HOOK_STUB_ASM(95)
+ZSIL_HOOK_STUB_ASM(96)
+ZSIL_HOOK_STUB_ASM(97)
+ZSIL_HOOK_STUB_ASM(98)
+ZSIL_HOOK_STUB_ASM(99)
+ZSIL_HOOK_STUB_ASM(100)
+ZSIL_HOOK_STUB_ASM(101)
+ZSIL_HOOK_STUB_ASM(102)
+ZSIL_HOOK_STUB_ASM(103)
+ZSIL_HOOK_STUB_ASM(104)
+ZSIL_HOOK_STUB_ASM(105)
+ZSIL_HOOK_STUB_ASM(106)
+ZSIL_HOOK_STUB_ASM(107)
+ZSIL_HOOK_STUB_ASM(108)
+ZSIL_HOOK_STUB_ASM(109)
+ZSIL_HOOK_STUB_ASM(110)
+ZSIL_HOOK_STUB_ASM(111)
+ZSIL_HOOK_STUB_ASM(112)
+ZSIL_HOOK_STUB_ASM(113)
+ZSIL_HOOK_STUB_ASM(114)
+ZSIL_HOOK_STUB_ASM(115)
+ZSIL_HOOK_STUB_ASM(116)
+ZSIL_HOOK_STUB_ASM(117)
+ZSIL_HOOK_STUB_ASM(118)
+ZSIL_HOOK_STUB_ASM(119)
+ZSIL_HOOK_STUB_ASM(120)
+ZSIL_HOOK_STUB_ASM(121)
+ZSIL_HOOK_STUB_ASM(122)
+ZSIL_HOOK_STUB_ASM(123)
+ZSIL_HOOK_STUB_ASM(124)
+ZSIL_HOOK_STUB_ASM(125)
+ZSIL_HOOK_STUB_ASM(126)
+ZSIL_HOOK_STUB_ASM(127)
 
 typedef struct HookCallSlot {
     ZsilHookFrame frame;

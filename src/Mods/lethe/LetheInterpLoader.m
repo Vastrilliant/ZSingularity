@@ -154,25 +154,17 @@ static NSMutableArray<NSValue *> *gAssemblies;
 
 + (NSArray<NSString *> *)staticDllPaths {
     NSMutableArray<NSString *> *paths = [NSMutableArray array];
-    NSMutableSet<NSString *> *seen = [NSMutableSet set];
     NSFileManager *fm = NSFileManager.defaultManager;
-    NSMutableArray<NSString *> *roots = [NSMutableArray array];
-    NSString *resourcePath = NSBundle.mainBundle.resourcePath;
-    if (resourcePath) [roots addObject:resourcePath];
-    NSString *bundlePath = NSBundle.mainBundle.bundlePath;
-    if (bundlePath) [roots addObject:bundlePath];
-    for (NSString *root in roots) {
-        NSString *dir = [root stringByAppendingPathComponent:@"LetheStatic"];
-        NSArray<NSString *> *names = [[fm contentsOfDirectoryAtPath:dir error:nil]
-                                       sortedArrayUsingSelector:@selector(localizedStandardCompare:)];
-        for (NSString *name in names) {
-            if ([name.pathExtension caseInsensitiveCompare:@"dll"] != NSOrderedSame) continue;
-            NSString *full = [dir stringByAppendingPathComponent:name];
-            if ([seen containsObject:full]) continue;
-            [seen addObject:full];
-            [paths addObject:full];
-        }
+    NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    if (!documents) return paths;
+    NSString *dir = [documents stringByAppendingPathComponent:@"LetheStatic"];
+    NSArray<NSString *> *names = [[fm contentsOfDirectoryAtPath:dir error:nil]
+                                   sortedArrayUsingSelector:@selector(localizedStandardCompare:)];
+    for (NSString *name in names) {
+        if ([name.pathExtension caseInsensitiveCompare:@"dll"] != NSOrderedSame) continue;
+        [paths addObject:[dir stringByAppendingPathComponent:name]];
     }
+    ZLog(@"[LetheInterp] LetheStatic directory: %@ (%lu dll(s))", dir, (unsigned long)paths.count);
     return paths;
 }
 

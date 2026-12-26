@@ -5,7 +5,7 @@
 
 #define ZSIL_HOOK_MAX_PARAMS 16
 #define ZSIL_HOOK_MAX_PATCHES 8
-#define ZSIL_HOOK_STUB_COUNT 32
+#define ZSIL_HOOK_STUB_COUNT 128
 
 typedef struct ZsilHookFrame {
     uint64_t x[8];

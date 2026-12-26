@@ -3291,6 +3291,298 @@ static ZsilStatus bi_delegate_invoke(ZsilVm *vm, ZsilMethodInst *inst, const Zsi
     return ZSIL_ERR_UNSUPPORTED;
 }
 
+typedef struct BiListState {
+    ZsilValue *items;
+    int32_t count;
+    int32_t cap;
+} BiListState;
+
+typedef struct BiDictState {
+    ZsilValue *keys;
+    ZsilValue *values;
+    int32_t count;
+    int32_t cap;
+} BiDictState;
+
+static void *bi_state_get(ZsilVm *vm, const ZsilValue *thisVal, size_t size, int create) {
+    void *addr = bi_receiver_addr(vm, thisVal);
+    if (!addr) return NULL;
+    void *state = NULL;
+    memcpy(&state, addr, sizeof(void *));
+    if (!state && create) {
+        state = calloc(1, size);
+        if (state) memcpy(addr, &state, sizeof(void *));
+    }
+    return state;
+}
+
+static int bi_list_reserve(BiListState *state, int32_t need) {
+    if (need <= state->cap) return 1;
+    int32_t ncap = state->cap ? state->cap : 4;
+    while (ncap < need) {
+        if (ncap > 0x3FFFFFFF) return 0;
+        ncap *= 2;
+    }
+    ZsilValue *grown = (ZsilValue *)realloc(state->items, sizeof(ZsilValue) * (size_t)ncap);
+    if (!grown) return 0;
+    memset(grown + state->cap, 0, sizeof(ZsilValue) * (size_t)(ncap - state->cap));
+    state->items = grown;
+    state->cap = ncap;
+    return 1;
+}
+
+static int bi_dict_reserve(BiDictState *state, int32_t need) {
+    if (need <= state->cap) return 1;
+    int32_t ncap = state->cap ? state->cap : 4;
+    while (ncap < need) {
+        if (ncap > 0x3FFFFFFF) return 0;
+        ncap *= 2;
+    }
+    ZsilValue *newKeys = (ZsilValue *)realloc(state->keys, sizeof(ZsilValue) * (size_t)ncap);
+    if (!newKeys) return 0;
+    state->keys = newKeys;
+    ZsilValue *newValues = (ZsilValue *)realloc(state->values, sizeof(ZsilValue) * (size_t)ncap);
+    if (!newValues) return 0;
+    state->values = newValues;
+    memset(state->keys + state->cap, 0, sizeof(ZsilValue) * (size_t)(ncap - state->cap));
+    memset(state->values + state->cap, 0, sizeof(ZsilValue) * (size_t)(ncap - state->cap));
+    state->cap = ncap;
+    return 1;
+}
+
+static ZsilStatus bi_ret_elem(ZsilValue *outRet, const ZsilValue *value) {
+    if (!outRet) return ZSIL_OK;
+    *outRet = *value;
+    return ZSIL_OK;
+}
+
+static ZsilStatus bi_list_invoke(ZsilVm *vm, ZsilMethodInst *inst, ZsilClass *owner, const ZsilValue *thisVal, const ZsilValue *args, int argc, ZsilValue *outRet) {
+    const char *name = inst->method->name ? inst->method->name : "";
+    if (strcmp(name, ".ctor") == 0) {
+        BiListState *state = (BiListState *)bi_state_get(vm, thisVal, sizeof(BiListState), 1);
+        if (!state) return ZSIL_ERR_FORMAT;
+        if (argc >= 1) {
+            int32_t capacity = (int32_t)zsil_value_as_i64(&args[0]);
+            if (capacity > 0 && !bi_list_reserve(state, capacity)) return ZSIL_ERR_MEMORY;
+        }
+        return ZSIL_OK;
+    }
+    if (bi_this_is_null(thisVal)) return bi_throw_nre(vm);
+    BiListState *state = (BiListState *)bi_state_get(vm, thisVal, sizeof(BiListState), 1);
+    if (!state) return ZSIL_ERR_FORMAT;
+    if (strcmp(name, "get_Count") == 0) return bi_ret_i4(outRet, state->count);
+    if (strcmp(name, "get_Capacity") == 0) return bi_ret_i4(outRet, state->cap);
+    if (strcmp(name, "set_Capacity") == 0 && argc >= 1) {
+        int32_t capacity = (int32_t)zsil_value_as_i64(&args[0]);
+        if (capacity < state->count) return zsil_throw_builtin(vm, "System.ArgumentOutOfRangeException", "capacity");
+        if (!bi_list_reserve(state, capacity)) return ZSIL_ERR_MEMORY;
+        return ZSIL_OK;
+    }
+    if (strcmp(name, "Add") == 0 && argc >= 1) {
+        if (!bi_list_reserve(state, state->count + 1)) return ZSIL_ERR_MEMORY;
+        state->items[state->count++] = args[0];
+        return ZSIL_OK;
+    }
+    if (strcmp(name, "AddRange") == 0 && argc >= 1) {
+        uint32_t len = 0;
+        if (zsil_get_array_length(vm, &args[0], &len)) {
+            ZsilRtType *elemRt = owner && owner->typeArgCount > 0 ? owner->typeArgs[0] : NULL;
+            for (uint32_t i = 0; i < len; i++) {
+                ZsilValue ev;
+                memset(&ev, 0, sizeof(ev));
+                if (elemRt) {
+                    ZsilRtType *arrRt = zsil_rt_szarray(vm, elemRt);
+                    void *addr = NULL;
+                    if (arrRt && zsil_array_address(vm, &args[0], arrRt, i, &addr) == ZSIL_OK && addr) zsil_value_from_address(vm, elemRt, addr, &ev);
+                }
+                if (!bi_list_reserve(state, state->count + 1)) return ZSIL_ERR_MEMORY;
+                state->items[state->count++] = ev;
+            }
+            return ZSIL_OK;
+        }
+        BiListState *other = (BiListState *)bi_state_get(vm, &args[0], sizeof(BiListState), 0);
+        if (!other) return ZSIL_ERR_FORMAT;
+        if (!bi_list_reserve(state, state->count + other->count)) return ZSIL_ERR_MEMORY;
+        memcpy(state->items + state->count, other->items, sizeof(ZsilValue) * (size_t)other->count);
+        state->count += other->count;
+        return ZSIL_OK;
+    }
+    if (strcmp(name, "Clear") == 0) {
+        state->count = 0;
+        return ZSIL_OK;
+    }
+    if (strcmp(name, "Contains") == 0 && argc >= 1) {
+        for (int32_t i = 0; i < state->count; i++) {
+            if (bi_values_equal(vm, &state->items[i], &args[0])) return bi_ret_i4(outRet, 1);
+        }
+        return bi_ret_i4(outRet, 0);
+    }
+    if (strcmp(name, "IndexOf") == 0 && argc >= 1) {
+        for (int32_t i = 0; i < state->count; i++) {
+            if (bi_values_equal(vm, &state->items[i], &args[0])) return bi_ret_i4(outRet, i);
+        }
+        return bi_ret_i4(outRet, -1);
+    }
+    if (strcmp(name, "get_Item") == 0 && argc >= 1) {
+        int32_t index = (int32_t)zsil_value_as_i64(&args[0]);
+        if (index < 0 || index >= state->count) return zsil_throw_builtin(vm, "System.ArgumentOutOfRangeException", "Index was out of range.");
+        return bi_ret_elem(outRet, &state->items[index]);
+    }
+    if (strcmp(name, "set_Item") == 0 && argc >= 2) {
+        int32_t index = (int32_t)zsil_value_as_i64(&args[0]);
+        if (index < 0 || index >= state->count) return zsil_throw_builtin(vm, "System.ArgumentOutOfRangeException", "Index was out of range.");
+        state->items[index] = args[1];
+        return ZSIL_OK;
+    }
+    if (strcmp(name, "Insert") == 0 && argc >= 2) {
+        int32_t index = (int32_t)zsil_value_as_i64(&args[0]);
+        if (index < 0 || index > state->count) return zsil_throw_builtin(vm, "System.ArgumentOutOfRangeException", "Index was out of range.");
+        if (!bi_list_reserve(state, state->count + 1)) return ZSIL_ERR_MEMORY;
+        if (index < state->count) memmove(&state->items[index + 1], &state->items[index], sizeof(ZsilValue) * (size_t)(state->count - index));
+        state->items[index] = args[1];
+        state->count++;
+        return ZSIL_OK;
+    }
+    if (strcmp(name, "RemoveAt") == 0 && argc >= 1) {
+        int32_t index = (int32_t)zsil_value_as_i64(&args[0]);
+        if (index < 0 || index >= state->count) return zsil_throw_builtin(vm, "System.ArgumentOutOfRangeException", "Index was out of range.");
+        if (index + 1 < state->count) memmove(&state->items[index], &state->items[index + 1], sizeof(ZsilValue) * (size_t)(state->count - index - 1));
+        state->count--;
+        return ZSIL_OK;
+    }
+    if (strcmp(name, "Remove") == 0 && argc >= 1) {
+        for (int32_t i = 0; i < state->count; i++) {
+            if (!bi_values_equal(vm, &state->items[i], &args[0])) continue;
+            if (i + 1 < state->count) memmove(&state->items[i], &state->items[i + 1], sizeof(ZsilValue) * (size_t)(state->count - i - 1));
+            state->count--;
+            return bi_ret_i4(outRet, 1);
+        }
+        return bi_ret_i4(outRet, 0);
+    }
+    if (strcmp(name, "ToArray") == 0 || strcmp(name, "CopyTo") == 0) {
+        ZsilRtType *elemRt = owner && owner->typeArgCount > 0 ? owner->typeArgs[0] : NULL;
+        if (!elemRt && inst->returnType && inst->returnType->kind == ZSIL_RT_SZARRAY) elemRt = inst->returnType->elem;
+        if (!elemRt) return ZSIL_ERR_FORMAT;
+        ZsilRtType *arrRt = zsil_rt_szarray(vm, elemRt);
+        if (strcmp(name, "ToArray") == 0) {
+            ZsilValue array;
+            ZsilStatus st = zsil_array_new(vm, elemRt, (uint32_t)state->count, &array);
+            if (st != ZSIL_OK) return st;
+            for (int32_t i = 0; i < state->count; i++) {
+                void *addr = NULL;
+                if (zsil_array_address(vm, &array, arrRt, (uint32_t)i, &addr) != ZSIL_OK || !addr) continue;
+                zsil_value_to_address(vm, elemRt, &state->items[i], addr);
+            }
+            return bi_ret_obj(outRet, &array);
+        }
+        int32_t index = argc >= 2 ? (int32_t)zsil_value_as_i64(&args[1]) : 0;
+        for (int32_t i = 0; i < state->count; i++) {
+            void *addr = NULL;
+            if (zsil_array_address(vm, &args[0], arrRt, (uint32_t)(index + i), &addr) != ZSIL_OK || !addr) continue;
+            zsil_value_to_address(vm, elemRt, &state->items[i], addr);
+        }
+        return ZSIL_OK;
+    }
+    zsil_set_error(vm, "unsupported builtin method List`1.%s/%d", name, argc);
+    return ZSIL_ERR_UNSUPPORTED;
+}
+
+static int bi_dict_find(ZsilVm *vm, BiDictState *state, const ZsilValue *key) {
+    for (int32_t i = 0; i < state->count; i++) {
+        if (bi_values_equal(vm, &state->keys[i], key)) return i;
+    }
+    return -1;
+}
+
+static ZsilStatus bi_dictionary_invoke(ZsilVm *vm, ZsilMethodInst *inst, ZsilClass *owner, const ZsilValue *thisVal, const ZsilValue *args, int argc, ZsilValue *outRet) {
+    const char *name = inst->method->name ? inst->method->name : "";
+    if (strcmp(name, ".ctor") == 0) {
+        BiDictState *state = (BiDictState *)bi_state_get(vm, thisVal, sizeof(BiDictState), 1);
+        if (!state) return ZSIL_ERR_FORMAT;
+        if (argc >= 1) {
+            int32_t capacity = (int32_t)zsil_value_as_i64(&args[0]);
+            if (capacity > 0 && !bi_dict_reserve(state, capacity)) return ZSIL_ERR_MEMORY;
+        }
+        return ZSIL_OK;
+    }
+    if (bi_this_is_null(thisVal)) return bi_throw_nre(vm);
+    BiDictState *state = (BiDictState *)bi_state_get(vm, thisVal, sizeof(BiDictState), 1);
+    if (!state) return ZSIL_ERR_FORMAT;
+    if (strcmp(name, "get_Count") == 0) return bi_ret_i4(outRet, state->count);
+    if (strcmp(name, "Clear") == 0) {
+        state->count = 0;
+        return ZSIL_OK;
+    }
+    if (strcmp(name, "ContainsKey") == 0 && argc >= 1) return bi_ret_i4(outRet, bi_dict_find(vm, state, &args[0]) >= 0 ? 1 : 0);
+    if (strcmp(name, "ContainsValue") == 0 && argc >= 1) {
+        for (int32_t i = 0; i < state->count; i++) {
+            if (bi_values_equal(vm, &state->values[i], &args[0])) return bi_ret_i4(outRet, 1);
+        }
+        return bi_ret_i4(outRet, 0);
+    }
+    if (strcmp(name, "get_Item") == 0 && argc >= 1) {
+        int32_t index = bi_dict_find(vm, state, &args[0]);
+        if (index < 0) return zsil_throw_builtin(vm, "System.Collections.Generic.KeyNotFoundException", "The given key was not present in the dictionary.");
+        return bi_ret_elem(outRet, &state->values[index]);
+    }
+    if (strcmp(name, "set_Item") == 0 && argc >= 2) {
+        int32_t index = bi_dict_find(vm, state, &args[0]);
+        if (index >= 0) {
+            state->values[index] = args[1];
+            return ZSIL_OK;
+        }
+        if (!bi_dict_reserve(state, state->count + 1)) return ZSIL_ERR_MEMORY;
+        state->keys[state->count] = args[0];
+        state->values[state->count] = args[1];
+        state->count++;
+        return ZSIL_OK;
+    }
+    if (strcmp(name, "Add") == 0 && argc >= 2) {
+        if (bi_dict_find(vm, state, &args[0]) >= 0) return zsil_throw_builtin(vm, "System.ArgumentException", "An item with the same key has already been added.");
+        if (!bi_dict_reserve(state, state->count + 1)) return ZSIL_ERR_MEMORY;
+        state->keys[state->count] = args[0];
+        state->values[state->count] = args[1];
+        state->count++;
+        return ZSIL_OK;
+    }
+    if (strcmp(name, "TryGetValue") == 0 && argc >= 2) {
+        int32_t index = bi_dict_find(vm, state, &args[0]);
+        if (index < 0) {
+            return bi_ret_i4(outRet, 0);
+        }
+        if (args[1].kind == ZSIL_V_BYREF && args[1].v.p) {
+            ZsilRtType *valRt = owner && owner->typeArgCount > 1 ? owner->typeArgs[1] : NULL;
+            if (valRt) zsil_value_to_address(vm, valRt, &state->values[index], args[1].v.p);
+        }
+        return bi_ret_i4(outRet, 1);
+    }
+    if (strcmp(name, "Remove") == 0 && argc >= 1) {
+        int32_t index = bi_dict_find(vm, state, &args[0]);
+        if (index < 0) return bi_ret_i4(outRet, 0);
+        if (index + 1 < state->count) {
+            memmove(&state->keys[index], &state->keys[index + 1], sizeof(ZsilValue) * (size_t)(state->count - index - 1));
+            memmove(&state->values[index], &state->values[index + 1], sizeof(ZsilValue) * (size_t)(state->count - index - 1));
+        }
+        state->count--;
+        return bi_ret_i4(outRet, 1);
+    }
+    if (strcmp(name, "get_Keys") == 0 || strcmp(name, "get_Values") == 0) {
+        int keys = strcmp(name, "get_Keys") == 0;
+        ZsilValue listVal;
+        memset(&listVal, 0, sizeof(listVal));
+        ZsilClass *listCls = zsil_find_external_class(vm, "", "System.Collections.Generic", "List`1", NULL);
+        if (!listCls) return bi_ret_null(outRet);
+        if (zsil_new_managed_object(vm, listCls, &listVal) != ZSIL_OK) return bi_ret_null(outRet);
+        BiListState *listState = (BiListState *)bi_state_get(vm, &listVal, sizeof(BiListState), 1);
+        if (!listState) return bi_ret_null(outRet);
+        if (!bi_list_reserve(listState, state->count)) return ZSIL_ERR_MEMORY;
+        for (int32_t i = 0; i < state->count; i++) listState->items[listState->count++] = keys ? state->keys[i] : state->values[i];
+        return bi_ret_obj(outRet, &listVal);
+    }
+    zsil_set_error(vm, "unsupported builtin method Dictionary`2.%s/%d", name, argc);
+    return ZSIL_ERR_UNSUPPORTED;
+}
+
 ZsilStatus zsil_builtin_invoke(ZsilVm *vm, ZsilMethodInst *inst, const ZsilValue *thisVal, const ZsilValue *args, int argc, ZsilValue *outRet, int *outHandled) {
     if (outHandled) *outHandled = 0;
     if (!vm || !inst || !inst->method) return ZSIL_ERR_ARG;
@@ -3329,6 +3621,10 @@ ZsilStatus zsil_builtin_invoke(ZsilVm *vm, ZsilMethodInst *inst, const ZsilValue
             return bi_runtimetypehandle_invoke(vm, inst, thisVal, args, argc, outRet);
         case BI_CAT_DELEGATE:
             return bi_delegate_invoke(vm, inst, args, argc, outRet);
+        case BI_CAT_LIST:
+            return bi_list_invoke(vm, inst, owner, thisVal, args, argc, outRet);
+        case BI_CAT_DICTIONARY:
+            return bi_dictionary_invoke(vm, inst, owner, thisVal, args, argc, outRet);
         default:
             break;
     }
