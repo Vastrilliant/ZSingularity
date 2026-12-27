@@ -725,11 +725,11 @@ static int zsil_prepare_pool(void) {
     }
     jit_log(1, "prepared a %zu MB JIT pool at %p, detaching the debugger", size >> 20, pool);
 #if defined(__aarch64__)
-    ZsilProbeFn probe = zsil_patch_probe();
+    ZsilProbeFn patched = zsil_patch_probe();
     zsil_brk_detach();
-    if (probe) {
+    if (patched) {
         jit_log(1, "patch probe: detached, calling again, debugger attached: %d", zsil_jit_is_traced());
-        jit_log(1, "patch probe: detached call returned %llu (expected 42)", (unsigned long long)probe(99));
+        jit_log(1, "patch probe: detached call returned %llu (expected 42)", (unsigned long long)patched(99));
     }
 #endif
     if (!zsil_wx_install_handlers()) {
