@@ -122,12 +122,11 @@ namespace ZsilBootstrap
                 Console.WriteLine("[ZsilBootstrap] preloaded " + loaded + " interop assemblies");
                 try
                 {
-                    var modules = System.Diagnostics.Process.GetCurrentProcess().Modules.Cast<System.Diagnostics.ProcessModule>().ToList();
-                    Console.WriteLine("[ZsilBootstrap] process modules=" + modules.Count + " UnityFramework=" + modules.Count(m => m.ModuleName == "UnityFramework"));
+                    ZsilModuleShim.Install();
                 }
                 catch (Exception ex)
                 {
-                    Console.WriteLine("[ZsilBootstrap] process modules unavailable: " + ex.Message);
+                    Console.WriteLine("[ZsilBootstrap] module shim failed: " + ex);
                 }
                 try
                 {

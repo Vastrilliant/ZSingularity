@@ -17,9 +17,13 @@
   <ItemGroup>
     <Compile Include="Bootstrap.cs" />
     <Compile Include="DetourProvider.cs" />
+    <Compile Include="ModuleShim.cs" />
   </ItemGroup>
 
   <ItemGroup>
+    <Reference Include="0Harmony">
+      <HintPath>$(ZsilManagedDir)\0Harmony.dll</HintPath>
+    </Reference>
     <Reference Include="Cpp2IL.Core">
       <HintPath>$(ZsilManagedDir)\Cpp2IL.Core.dll</HintPath>
     </Reference>
