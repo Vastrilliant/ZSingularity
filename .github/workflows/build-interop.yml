@@ -50,6 +50,16 @@ jobs:
         run: |
           set -euo pipefail
           curl -fL --retry 3 --retry-all-errors "$IPA_URL" -o app.ipa
+          zipinfo -1 app.ipa > entries.txt
+          if ! grep -q '^Payload/' entries.txt; then
+            INNER="$(grep -i '\.ipa$' entries.txt | grep -m1 -v '^__MACOSX/' || true)"
+            if [[ -z "$INNER" ]]; then
+              echo "::error::The download has no Payload folder and no .ipa inside it."
+              exit 1
+            fi
+            unzip -p app.ipa "$(printf '%s' "$INNER" | sed 's/[][*?\\]/\\&/g')" > inner.ipa
+            mv inner.ipa app.ipa
+          fi
           unzip -q app.ipa \
             'Payload/*.app/Frameworks/UnityFramework.framework/UnityFramework' \
             'Payload/*.app/Data/Managed/Metadata/global-metadata.dat' \
