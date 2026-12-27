@@ -1,4 +1,5 @@
 #include "ZsilJit.h"
+#include "ZsilWx.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -7,11 +8,13 @@
 
 #if defined(__APPLE__)
 #include <dlfcn.h>
+#include <errno.h>
 #include <libkern/OSCacheControl.h>
 #include <mach-o/getsect.h>
 #include <mach-o/loader.h>
 #include <mach/mach.h>
 #include <mach/vm_region.h>
+#include <pthread.h>
 #include <signal.h>
 #include <sys/mman.h>
 #include <sys/sysctl.h>
@@ -130,6 +133,119 @@ static void zsil_init_image_range(void) {
     gSelfImageEnd = (uintptr_t)text + size;
 }
 
+#define ZSIL_WX_MAX_REGIONS 8192
+
+typedef struct {
+    uintptr_t rx;
+    uintptr_t rw;
+    size_t size;
+} ZsilWxRegion;
+
+static ZsilWxRegion gRegions[ZSIL_WX_MAX_REGIONS];
+static unsigned gRegionCount;
+static pthread_mutex_t gRegionLock = PTHREAD_MUTEX_INITIALIZER;
+static int (*gRealSigaction)(int, const struct sigaction *, struct sigaction *);
+static struct sigaction gChainedBus;
+static struct sigaction gChainedSegv;
+static int gFaultHandlersInstalled;
+
+static void *zsil_wx_alias(uint64_t address, size_t length) {
+    unsigned count = __atomic_load_n(&gRegionCount, __ATOMIC_ACQUIRE);
+    while (count--) {
+        const ZsilWxRegion *r = &gRegions[count];
+        if (address >= r->rx && address - r->rx < r->size && length <= r->size - (address - r->rx)) {
+            return (void *)(r->rw + (uintptr_t)(address - r->rx));
+        }
+    }
+    return NULL;
+}
+
+static int zsil_wx_register(void *rx, size_t size) {
+    vm_address_t rw = 0;
+    vm_prot_t current = 0, maximum = 0;
+    kern_return_t kr = vm_remap(mach_task_self(), &rw, size, 0, VM_FLAGS_ANYWHERE, mach_task_self(),
+                                (vm_address_t)(uintptr_t)rx, FALSE, &current, &maximum, VM_INHERIT_NONE);
+    if (kr == KERN_SUCCESS) kr = vm_protect(mach_task_self(), rw, size, FALSE, VM_PROT_READ | VM_PROT_WRITE);
+    if (kr != KERN_SUCCESS) {
+        jit_log(2, "could not create a writable alias for %p: %d", rx, kr);
+        if (rw) vm_deallocate(mach_task_self(), rw, size);
+        return 0;
+    }
+    pthread_mutex_lock(&gRegionLock);
+    unsigned index = gRegionCount;
+    int ok = index < ZSIL_WX_MAX_REGIONS;
+    if (ok) {
+        gRegions[index].rx = (uintptr_t)rx;
+        gRegions[index].rw = (uintptr_t)rw;
+        gRegions[index].size = size;
+        __atomic_store_n(&gRegionCount, index + 1, __ATOMIC_RELEASE);
+    }
+    pthread_mutex_unlock(&gRegionLock);
+    if (!ok) {
+        jit_log(2, "JIT alias table is full");
+        vm_deallocate(mach_task_self(), rw, size);
+    }
+    return ok;
+}
+
+static int zsil_wx_handle(ucontext_t *uc) {
+    uint64_t pc = uc->uc_mcontext->__ss.__pc;
+    uint64_t far = uc->uc_mcontext->__es.__far;
+    if (pc == far || (pc & 3)) return 0;
+    if (!zsil_wx_alias(far, 1)) return 0;
+    ZsilWxCpu cpu;
+    for (int i = 0; i < 29; i++) cpu.x[i] = uc->uc_mcontext->__ss.__x[i];
+    cpu.x[29] = uc->uc_mcontext->__ss.__fp;
+    cpu.x[30] = uc->uc_mcontext->__ss.__lr;
+    cpu.sp = uc->uc_mcontext->__ss.__sp;
+    memcpy(cpu.v, uc->uc_mcontext->__ns.__v, sizeof(cpu.v));
+    if (!zsil_wx_emulate(*(const uint32_t *)(uintptr_t)pc, &cpu, zsil_wx_alias)) return 0;
+    for (int i = 0; i < 29; i++) uc->uc_mcontext->__ss.__x[i] = cpu.x[i];
+    uc->uc_mcontext->__ss.__fp = cpu.x[29];
+    uc->uc_mcontext->__ss.__lr = cpu.x[30];
+    uc->uc_mcontext->__ss.__sp = cpu.sp;
+    uc->uc_mcontext->__ss.__pc = pc + 4;
+    return 1;
+}
+
+static void zsil_wx_fault_handler(int sig, siginfo_t *info, void *context) {
+    if (zsil_wx_handle((ucontext_t *)context)) return;
+    struct sigaction *chained = sig == SIGBUS ? &gChainedBus : &gChainedSegv;
+    if (chained->sa_flags & SA_SIGINFO) {
+        chained->sa_sigaction(sig, info, context);
+    } else if (chained->sa_handler == SIG_DFL) {
+        gRealSigaction(sig, chained, NULL);
+    } else if (chained->sa_handler != SIG_IGN) {
+        chained->sa_handler(sig);
+    }
+}
+
+int sigaction(int sig, const struct sigaction *act, struct sigaction *old) {
+    if (!gRealSigaction) {
+        gRealSigaction = (int (*)(int, const struct sigaction *, struct sigaction *))dlsym(RTLD_NEXT, "sigaction");
+        if (!gRealSigaction) return -1;
+    }
+    if (!gFaultHandlersInstalled || (sig != SIGBUS && sig != SIGSEGV)) return gRealSigaction(sig, act, old);
+    struct sigaction *chained = sig == SIGBUS ? &gChainedBus : &gChainedSegv;
+    struct sigaction previous = *chained;
+    if (act) *chained = *act;
+    if (old) *old = previous;
+    return 0;
+}
+
+static int zsil_wx_install_handlers(void) {
+    if (gFaultHandlersInstalled) return 1;
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_NODEFER;
+    sa.sa_sigaction = zsil_wx_fault_handler;
+    sigemptyset(&sa.sa_mask);
+    if (sigaction(SIGBUS, &sa, &gChainedBus) != 0) return 0;
+    if (sigaction(SIGSEGV, &sa, &gChainedSegv) != 0) return 0;
+    gFaultHandlersInstalled = 1;
+    return 1;
+}
+
 static void zsil_init_mmap_hook(void) {
     if (gRealMmap) return;
     zsil_init_image_range();
@@ -162,43 +278,27 @@ void *mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offset)
     if (tInMmapHook || !gAcquired) return result;
     uintptr_t caller = (uintptr_t)__builtin_return_address(0);
     if (caller < gSelfImageStart || caller >= gSelfImageEnd) return result;
+    int resultProt = 0;
+    if (zsil_page_protection(result, &resultProt, NULL) &&
+        (resultProt & (VM_PROT_WRITE | VM_PROT_EXECUTE)) == (VM_PROT_WRITE | VM_PROT_EXECUTE)) return result;
     tInMmapHook = 1;
     size_t arenaSize = (length + ZSIL_JIT_PAGE_SIZE - 1) & ~(size_t)(ZSIL_JIT_PAGE_SIZE - 1);
     if (arenaSize == 0) arenaSize = ZSIL_JIT_PAGE_SIZE;
     void *arena = zsil_debugger_alloc(arenaSize);
-    int arenaProt = 0;
-    int arenaMax = 0;
-    if (arena) {
-        kern_return_t kr = vm_protect(mach_task_self(), (vm_address_t)(uintptr_t)arena, (vm_size_t)arenaSize, FALSE,
-                                       VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE);
-        if (kr == KERN_SUCCESS) {
-            zsil_page_protection(arena, &arenaProt, &arenaMax);
-            if ((arenaProt & (VM_PROT_WRITE | VM_PROT_EXECUTE)) == (VM_PROT_WRITE | VM_PROT_EXECUTE)) {
-                munmap(result, length);
-                gBlessedRegions++;
-                if (gBlessedRegions <= 20 || (gBlessedRegions % 100) == 0) {
-                    jit_log(1, "blessed debugger arena %p (%zu bytes) prot=%d max=%d", arena, length, arenaProt, arenaMax);
-                }
-                tInMmapHook = 0;
-                return arena;
-            }
-        }
-        zsil_page_protection(arena, &arenaProt, &arenaMax);
-        jit_log(2, "debugger arena %p rejected: vm_protect=%d prot=%d max=%d", arena, kr, arenaProt, arenaMax);
-        vm_deallocate(mach_task_self(), (vm_address_t)(uintptr_t)arena, (vm_size_t)arenaSize);
-    }
-    void *blessed = zsil_jit_prepare_region(result, length);
-    if (blessed) {
+    munmap(result, length);
+    if (arena && zsil_page_is_executable(arena) && zsil_wx_register(arena, arenaSize)) {
         gBlessedRegions++;
         if (gBlessedRegions <= 20 || (gBlessedRegions % 100) == 0) {
-            zsil_page_protection(result, &arenaProt, &arenaMax);
-            jit_log(1, "blessed self-mapped page %p (%zu bytes) prot=%d max=%d", result, length, arenaProt, arenaMax);
+            jit_log(1, "JIT arena %p (%zu bytes) mapped with a writable alias", arena, arenaSize);
         }
-    } else {
-        jit_log(2, "could not bless executable mmap at %p (%zu bytes)", result, length);
+        tInMmapHook = 0;
+        return arena;
     }
+    jit_log(2, "no executable arena for a %zu byte mapping", length);
+    if (arena) vm_deallocate(mach_task_self(), (vm_address_t)(uintptr_t)arena, (vm_size_t)arenaSize);
     tInMmapHook = 0;
-    return result;
+    errno = ENOMEM;
+    return MAP_FAILED;
 }
 
 #endif
@@ -294,29 +394,16 @@ void zsil_jit_detach(void) {
 }
 
 #if defined(__APPLE__)
-static void zsil_probe_dual_map(void *rx) {
-    vm_address_t rw = 0;
-    vm_prot_t current = 0, maximum = 0;
-    kern_return_t kr = vm_remap(mach_task_self(), &rw, ZSIL_JIT_PAGE_SIZE, 0, VM_FLAGS_ANYWHERE, mach_task_self(),
-                                (vm_address_t)(uintptr_t)rx, FALSE, &current, &maximum, VM_INHERIT_NONE);
-    if (kr != KERN_SUCCESS) {
-        jit_log(2, "dual map probe: vm_remap=%d", kr);
-        return;
-    }
-    kr = vm_protect(mach_task_self(), rw, ZSIL_JIT_PAGE_SIZE, FALSE, VM_PROT_READ | VM_PROT_WRITE);
-    int rwProt = 0, rwMax = 0, rxProt = 0, rxMax = 0;
-    zsil_page_protection((void *)(uintptr_t)rw, &rwProt, &rwMax);
-    zsil_page_protection(rx, &rxProt, &rxMax);
-    jit_log(1, "dual map probe: rx=%p prot=%d rw=%p prot=%d vm_protect=%d", rx, rxProt, (void *)(uintptr_t)rw, rwProt, kr);
-    if (kr == KERN_SUCCESS && (rwProt & VM_PROT_WRITE) && (rxProt & VM_PROT_EXECUTE)) {
-        volatile uint32_t *code = (volatile uint32_t *)(uintptr_t)rw;
-        code[0] = 0x52800540u;
-        code[1] = 0xd65f03c0u;
-        sys_icache_invalidate(rx, 2 * sizeof(uint32_t));
-        int (*probe)(void) = (int (*)(void))rx;
-        jit_log(1, "dual map probe: executed, returned %d", probe());
-    }
-    vm_deallocate(mach_task_self(), rw, ZSIL_JIT_PAGE_SIZE);
+static int zsil_probe_write_through(void *rx) {
+    if (!zsil_wx_register(rx, ZSIL_JIT_PAGE_SIZE) || !zsil_wx_install_handlers()) return 0;
+    volatile uint32_t *code = (volatile uint32_t *)rx;
+    code[0] = 0x52800540u;
+    code[1] = 0xd65f03c0u;
+    sys_icache_invalidate(rx, 2 * sizeof(uint32_t));
+    int (*probe)(void) = (int (*)(void))rx;
+    int value = probe();
+    jit_log(1, "write-through probe returned %d", value);
+    return value == 42;
 }
 #endif
 
@@ -348,11 +435,13 @@ int zsil_jit_acquire(void) {
     int aprot = 0, amax = 0;
     if (allocated) zsil_page_protection(allocated, &aprot, &amax);
     if (allocated && zsil_page_is_executable(allocated)) {
-        gProbePage = allocated;
+        if (!zsil_probe_write_through(allocated)) {
+            jit_set_error("JIT is not usable: could not write and execute through the alias of %p", allocated);
+            return 0;
+        }
         gPreparedPage = allocated;
         gAcquired = 1;
         jit_log(1, "JIT acquired via debugger allocation (%p, prot=%d max=%d)", allocated, aprot, amax);
-        zsil_probe_dual_map(allocated);
         return 1;
     }
     jit_set_error(allocated
