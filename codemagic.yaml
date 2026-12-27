@@ -29,7 +29,7 @@ workflows:
         - lz4-checksums.txt
         - .lz4-ref
         - astcenc
-        - mono-jit
+        - $CM_BUILD_DIR/mono-jit
 
     scripts:
       - name: Select Xcode and inspect SDK
@@ -236,6 +236,8 @@ workflows:
             libmono-component-hot_reload-stub-static.a
             libmono-component-marshal-ilgen-static.a
           )
+
+          echo "Cached Mono ref: $(cat mono-jit/.ref 2>/dev/null || echo none)"
 
           if [[ ! -f mono-jit/.ref ]] || [[ "$(cat mono-jit/.ref)" != "$JIT_REF" ]]; then
             command -v cmake >/dev/null 2>&1 || brew install cmake
