@@ -27,6 +27,7 @@ void *zsil_jit_prepare_region(void *addr, size_t len);
 int zsil_jit_acquire(void);
 int zsil_jit_is_acquired(void);
 const char *zsil_jit_last_error(void);
+void zsil_jit_fault_stats(unsigned long *handled, unsigned long *unhandled, uint32_t *insn);
 void *zsil_jit_probe_address(void);
 void zsil_jit_reset(void);
 

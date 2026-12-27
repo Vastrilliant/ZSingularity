@@ -16,6 +16,7 @@
 #import <dlfcn.h>
 #import <mach-o/dyld.h>
 #import <mach-o/getsect.h>
+#import <mach/mach.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -91,6 +92,46 @@ static void LMMonoLogger(int level, const char *message) {
     NSString *text = [NSString stringWithFormat:@"[mono:%d] %s", level, message ? message : ""];
     ZLog(@"[LetheInterp] %@", text);
     LMAppendJitLog([@"[LetheInterp] " stringByAppendingString:text]);
+}
+
+static void LMLogMainThread(thread_act_t thread) {
+    arm_thread_state64_t state;
+    mach_msg_type_number_t count = ARM_THREAD_STATE64_COUNT;
+    if (thread_get_state(thread, ARM_THREAD_STATE64, (thread_state_t)&state, &count) != KERN_SUCCESS) return;
+    uintptr_t addresses[2] = { (uintptr_t)state.__pc, (uintptr_t)state.__lr };
+    NSMutableString *line = [NSMutableString stringWithString:@"[hang] main thread"];
+    for (int i = 0; i < 2; i++) {
+        Dl_info info;
+        memset(&info, 0, sizeof(info));
+        if (dladdr((const void *)addresses[i], &info) && info.dli_fname) {
+            [line appendFormat:@" %s=%s+0x%lx(%s)", i ? "lr" : "pc", strrchr(info.dli_fname, '/') ? strrchr(info.dli_fname, '/') + 1 : info.dli_fname,
+             (unsigned long)(addresses[i] - (uintptr_t)info.dli_fbase), info.dli_sname ? info.dli_sname : "?"];
+        } else {
+            [line appendFormat:@" %s=0x%lx", i ? "lr" : "pc", (unsigned long)addresses[i]];
+        }
+    }
+    unsigned long handled = 0, unhandled = 0;
+    uint32_t insn = 0;
+    zsil_jit_fault_stats(&handled, &unhandled, &insn);
+    [line appendFormat:@" faults handled=%lu unhandled=%lu insn=0x%08x traced=%d", handled, unhandled, insn, zsil_jit_is_traced()];
+    LMAppendJitLog(line);
+}
+
+static void LMStartHangWatch(void) {
+    thread_act_t mainThread = mach_thread_self();
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        dispatch_semaphore_t pong = dispatch_semaphore_create(0);
+        int reports = 0;
+        while (reports < 5) {
+            sleep(2);
+            dispatch_async(dispatch_get_main_queue(), ^{ dispatch_semaphore_signal(pong); });
+            if (dispatch_semaphore_wait(pong, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC)) == 0) continue;
+            do {
+                reports++;
+                LMLogMainThread(mainThread);
+            } while (dispatch_semaphore_wait(pong, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) != 0 && reports < 5);
+        }
+    });
 }
 
 static NSString *LMHeader(NSDictionary *headers, NSString *name) {
@@ -189,6 +230,7 @@ static NSString *LMMD5HexOfFile(NSString *path) {
 
 + (void)finishJitCheck {
     gLastJitMessage = nil;
+    LMStartHangWatch();
     ZLog(@"[LetheInterp] JIT acquired");
     [gJitPrompt.presentingViewController dismissViewControllerAnimated:YES completion:nil];
     gJitPrompt = nil;
@@ -221,7 +263,7 @@ static NSString *LMMD5HexOfFile(NSString *path) {
         presenter = presenter.presentedViewController;
     }
     if (!presenter) return;
-    NSString *message = @"Lethe is paused until JIT is enabled. Use StikDebug or any other JIT activation tool; Lethe continues on its own once JIT is detected.\n\nOn iOS 26 TXM devices, use StikDebug's universal.js script and keep StikDebug running.";
+    NSString *message = @"Lethe is paused until JIT is enabled. Use StikDebug or any other JIT activation tool; Lethe continues on its own once JIT is detected.\n\nOn iOS 26 TXM devices, use StikDebug's universal.js script.";
     if (zsil_jit_is_debugged() && !zsil_jit_is_traced()) {
         message = @"JIT is enabled, but no script is running, so this device cannot use it. In StikDebug, assign universal.js to this app and enable JIT again, or tap Open StikDebug.";
     }

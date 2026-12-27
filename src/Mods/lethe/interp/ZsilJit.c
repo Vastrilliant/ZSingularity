@@ -35,6 +35,9 @@ static ZsilJitDebuggedFn gDebuggedHook;
 static ZsilJitPrepareFn gPrepareHook;
 static ZsilJitLogFn gLogger;
 static int gAcquired;
+static unsigned long gHandledFaults;
+static unsigned long gUnhandledFaults;
+static uint32_t gUnhandledInsn;
 static void *gProbePage;
 static void *gPreparedPage;
 static char gError[512];
@@ -198,7 +201,10 @@ static int zsil_wx_handle(arm_thread_state64_t *ss, const arm_neon_state64_t *ns
     cpu.x[30] = ss->__lr;
     cpu.sp = ss->__sp;
     memcpy(cpu.v, ns->__v, sizeof(cpu.v));
-    if (!zsil_wx_emulate(*(const uint32_t *)(uintptr_t)pc, &cpu, zsil_wx_alias)) return 0;
+    if (!zsil_wx_emulate(*(const uint32_t *)(uintptr_t)pc, &cpu, zsil_wx_alias)) {
+        gUnhandledInsn = *(const uint32_t *)(uintptr_t)pc;
+        return 0;
+    }
     for (int i = 0; i < 29; i++) ss->__x[i] = cpu.x[i];
     ss->__fp = cpu.x[29];
     ss->__lr = cpu.x[30];
@@ -258,6 +264,7 @@ static void *zsil_wx_exception_thread(void *unused) {
         reply.header.msgh_id = request.header.msgh_id + 100;
         reply.ndr = request.ndr;
         reply.result = zsil_wx_handle_thread(request.thread.name) ? KERN_SUCCESS : KERN_FAILURE;
+        __atomic_add_fetch(reply.result == KERN_SUCCESS ? &gHandledFaults : &gUnhandledFaults, 1, __ATOMIC_RELAXED);
         mach_port_deallocate(mach_task_self(), request.thread.name);
         mach_port_deallocate(mach_task_self(), request.task.name);
         mach_msg(&reply.header, MACH_SEND_MSG, sizeof(reply), 0, MACH_PORT_NULL,
@@ -331,6 +338,18 @@ static void zsil_init_mmap_hook(void) {
     gRealMmap = (void *(*)(void *, size_t, int, int, int, off_t))dlsym(RTLD_NEXT, "mmap");
 }
 
+#define ZSIL_JIT_POOL_SIZE (128u * 1024u * 1024u)
+
+static uintptr_t gPool;
+static size_t gPoolSize;
+static size_t gPoolUsed;
+
+static void *zsil_pool_alloc(size_t length) {
+    size_t offset = __atomic_fetch_add(&gPoolUsed, length, __ATOMIC_RELAXED);
+    if (offset > gPoolSize || length > gPoolSize - offset) return NULL;
+    return (void *)(gPool + offset);
+}
+
 static void *zsil_debugger_alloc(size_t length) {
     size_t request = (length + ZSIL_JIT_PAGE_SIZE - 1) & ~(size_t)(ZSIL_JIT_PAGE_SIZE - 1);
     if (request == 0) request = ZSIL_JIT_PAGE_SIZE;
@@ -363,19 +382,17 @@ void *mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offset)
     tInMmapHook = 1;
     size_t arenaSize = (length + ZSIL_JIT_PAGE_SIZE - 1) & ~(size_t)(ZSIL_JIT_PAGE_SIZE - 1);
     if (arenaSize == 0) arenaSize = ZSIL_JIT_PAGE_SIZE;
-    void *arena = zsil_debugger_alloc(arenaSize);
     munmap(result, length);
-    if (arena && zsil_page_is_executable(arena) && zsil_wx_register(arena, arenaSize) &&
-        zsil_wx_install_handlers()) {
+    void *arena = gPool ? zsil_pool_alloc(arenaSize) : NULL;
+    if (arena && zsil_wx_install_handlers()) {
         gBlessedRegions++;
         if (gBlessedRegions <= 20 || (gBlessedRegions % 100) == 0) {
-            jit_log(1, "JIT arena %p (%zu bytes) mapped with a writable alias", arena, arenaSize);
+            jit_log(1, "JIT arena %p (%zu bytes) taken from the pool, %zu used", arena, arenaSize, gPoolUsed);
         }
         tInMmapHook = 0;
         return arena;
     }
-    jit_log(2, "no executable arena for a %zu byte mapping", length);
-    if (arena) vm_deallocate(mach_task_self(), (vm_address_t)(uintptr_t)arena, (vm_size_t)arenaSize);
+    jit_log(2, "no executable arena for a %zu byte mapping (%zu of %zu used)", length, gPoolUsed, gPoolSize);
     tInMmapHook = 0;
     errno = ENOMEM;
     return MAP_FAILED;
@@ -444,6 +461,16 @@ static void *zsil_brk_prepare(void *addr, size_t len) {
         : "x16", "memory");
     return x0;
 }
+
+__attribute__((noinline))
+static void zsil_brk_detach(void) {
+    __asm__ volatile(
+        "mov x16, #0\n"
+        "brk #0xf00d\n"
+        :
+        :
+        : "x16", "memory");
+}
 #endif
 
 void *zsil_jit_prepare_region(void *addr, size_t len) {
@@ -458,16 +485,46 @@ void *zsil_jit_prepare_region(void *addr, size_t len) {
 }
 
 #if defined(__APPLE__)
-static int zsil_probe_write_through(void *rx) {
-    if (!zsil_wx_register(rx, ZSIL_JIT_PAGE_SIZE) || !zsil_wx_install_handlers()) return 0;
-    volatile uint32_t *code = (volatile uint32_t *)rx;
+static int zsil_prepare_pool(void) {
+    size_t size = ZSIL_JIT_POOL_SIZE;
+    void *pool = zsil_debugger_alloc(size);
+    if (!pool) {
+        size /= 2;
+        pool = zsil_debugger_alloc(size);
+    }
+    if (!pool) {
+        jit_set_error("JIT is not enabled: the debugger did not allocate executable memory");
+        return 0;
+    }
+    if (!zsil_page_is_executable(pool) || !zsil_wx_register(pool, size)) {
+        jit_set_error("JIT is not usable: the debugger memory at %p could not be mapped", pool);
+        return 0;
+    }
+    jit_log(1, "prepared a %zu MB JIT pool at %p, detaching the debugger", size >> 20, pool);
+#if defined(__aarch64__)
+    zsil_brk_detach();
+#endif
+    if (!zsil_wx_install_handlers()) {
+        jit_set_error("JIT is not usable: could not install the write fault handlers");
+        return 0;
+    }
+    memset(zsil_wx_alias((uint64_t)(uintptr_t)pool, size), 0, size);
+    volatile uint32_t *code = (volatile uint32_t *)pool;
     code[0] = 0x52800540u;
     code[1] = 0xd65f03c0u;
-    sys_icache_invalidate(rx, 2 * sizeof(uint32_t));
-    int (*probe)(void) = (int (*)(void))rx;
+    sys_icache_invalidate(pool, 2 * sizeof(uint32_t));
+    int (*probe)(void) = (int (*)(void))pool;
     int value = probe();
-    jit_log(1, "write-through probe returned %d", value);
-    return value == 42;
+    jit_log(1, "write-through probe returned %d, debugger attached: %d", value, zsil_jit_is_traced());
+    if (value != 42) {
+        jit_set_error("JIT is not usable: could not write and execute through the alias of %p", pool);
+        return 0;
+    }
+    gPool = (uintptr_t)pool;
+    gPoolSize = size;
+    gPoolUsed = ZSIL_JIT_PAGE_SIZE;
+    gPreparedPage = pool;
+    return 1;
 }
 #endif
 
@@ -499,24 +556,9 @@ int zsil_jit_acquire(void) {
         jit_set_error("JIT is not usable: no executable mapping and no debugger is attached to provide one");
         return 0;
     }
-    void *allocated = zsil_debugger_alloc(ZSIL_JIT_PAGE_SIZE);
-    int aprot = 0, amax = 0;
-    if (allocated) zsil_page_protection(allocated, &aprot, &amax);
-    if (allocated && zsil_page_is_executable(allocated)) {
-        if (!zsil_probe_write_through(allocated)) {
-            jit_set_error("JIT is not usable: could not write and execute through the alias of %p", allocated);
-            return 0;
-        }
-        gPreparedPage = allocated;
-        gAcquired = 1;
-        jit_log(1, "JIT acquired via debugger allocation (%p, prot=%d max=%d)", allocated, aprot, amax);
-        return 1;
-    }
-    jit_set_error(allocated
-        ? "JIT is not enabled: the debugger allocated %p but it is not executable (prot=%d max=%d)"
-        : "JIT is not enabled: the debugger did not allocate executable memory",
-        allocated, aprot, amax);
-    return 0;
+    if (!zsil_prepare_pool()) return 0;
+    gAcquired = 1;
+    return 1;
 #else
     void *page = calloc(1, ZSIL_JIT_PAGE_SIZE);
     if (!page) {
@@ -540,6 +582,12 @@ int zsil_jit_acquire(void) {
 
 int zsil_jit_is_acquired(void) {
     return gAcquired;
+}
+
+void zsil_jit_fault_stats(unsigned long *handled, unsigned long *unhandled, uint32_t *insn) {
+    *handled = __atomic_load_n(&gHandledFaults, __ATOMIC_RELAXED);
+    *unhandled = __atomic_load_n(&gUnhandledFaults, __ATOMIC_RELAXED);
+    *insn = gUnhandledInsn;
 }
 
 const char *zsil_jit_last_error(void) {
