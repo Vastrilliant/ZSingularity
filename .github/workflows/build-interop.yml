@@ -1,0 +1,96 @@
+name: Build IL2CPP Interop
+
+on:
+  workflow_dispatch:
+    inputs:
+      ipa_url:
+        description: 'Direct download link to the decrypted .ipa'
+        type: string
+        required: true
+      dylib_channel:
+        description: 'Select channel'
+        type: choice
+        required: true
+        default: nightly
+        options:
+          - nightly
+          - latest
+
+jobs:
+  build-interop:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Install .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '9.0.x'
+
+      - name: Download the interop generator
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CHANNEL: ${{ inputs.dylib_channel }}
+        run: |
+          set -euo pipefail
+          TAG=()
+          if [[ "$CHANNEL" == "nightly" ]]; then
+            TAG=(nightly)
+          fi
+          gh release download "${TAG[@]}" \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern 'ZsilInteropGen.zip' \
+            --dir .
+          unzip -q ZsilInteropGen.zip -d interopgen
+
+      - name: Download .ipa
+        env:
+          IPA_URL: ${{ inputs.ipa_url }}
+        run: |
+          set -euo pipefail
+          curl -fL --retry 3 --retry-all-errors "$IPA_URL" -o app.ipa
+          unzip -q app.ipa \
+            'Payload/*.app/Frameworks/UnityFramework.framework/UnityFramework' \
+            'Payload/*.app/Data/Managed/Metadata/global-metadata.dat' \
+            'Payload/*.app/Data/globalgamemanagers' \
+            'Payload/*.app/Data/data.unity3d' \
+            -d extracted || [[ $? -eq 11 ]]
+          rm app.ipa
+
+          APP_DIR="$(find extracted/Payload -maxdepth 1 -iname '*.app' | head -n1)"
+          echo "APP_DIR=$APP_DIR" >> "$GITHUB_ENV"
+
+      - name: Generate IL2CPP interop assemblies
+        run: |
+          set -euo pipefail
+          UNITY_VERSION="$(python3 - <<'PYEOF'
+          import os, re, sys
+
+          data = os.path.join(os.environ["APP_DIR"], "Data")
+          for name in ("globalgamemanagers", "data.unity3d"):
+              path = os.path.join(data, name)
+              if not os.path.isfile(path):
+                  continue
+              with open(path, "rb") as handle:
+                  match = re.search(rb"(?:20\d\d|6000)\.\d+\.\d+[abfp]\d+", handle.read(65536))
+              if match:
+                  print(match.group().decode())
+                  sys.exit(0)
+          sys.exit("Could not read the Unity version from the Data folder")
+          PYEOF
+          )"
+
+          dotnet interopgen/ZsilInteropGen.dll \
+            "$APP_DIR/Frameworks/UnityFramework.framework/UnityFramework" \
+            "$APP_DIR/Data/Managed/Metadata/global-metadata.dat" \
+            "$UNITY_VERSION" \
+            out/Interop
+          du -sh out/Interop
+
+      - name: Upload interop
+        uses: actions/upload-artifact@v4
+        with:
+          name: Interop
+          path: out
+          if-no-files-found: error

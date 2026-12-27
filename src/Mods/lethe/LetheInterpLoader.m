@@ -582,7 +582,8 @@ static void LMRunOnAttachedThread(dispatch_block_t work) {
         ZLog(@"[LetheInterp] ZsilBootstrap.dll is not in the managed runtime");
         return NO;
     }
-    NSString *interopDir = [runtimeDir.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"interop"];
+    NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    NSString *interopDir = [documents stringByAppendingPathComponent:@"Interop"];
     NSString *gameBinary = [self gameBinaryPath];
     NSString *metadata = [self metadataPath];
     NSString *unityVersion = [self unityVersionString];

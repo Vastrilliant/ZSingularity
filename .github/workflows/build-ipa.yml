@@ -200,6 +200,9 @@ jobs:
             /usr/libexec/PlistBuddy -c "Add :$key string 'Used by the Keep Alive developer tool to prevent suspension during testing.'" "$PLIST"
           done
 
+          /usr/libexec/PlistBuddy -c "Delete :ZSInjectionSignature" "$PLIST" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :ZSInjectionSignature string ZSPortal.v1" "$PLIST"
+
           /usr/libexec/PlistBuddy -c "Delete :UIBackgroundModes" "$PLIST" 2>/dev/null || true
           /usr/libexec/PlistBuddy -c "Add :UIBackgroundModes array" "$PLIST"
           /usr/libexec/PlistBuddy -c "Add :UIBackgroundModes:0 string location" "$PLIST"
@@ -221,6 +224,9 @@ jobs:
               sys.exit(f"Failed to parse main executable at {binary_path}")
 
           for binary in fat:
+              if binary.has_encryption_info and binary.encryption_info.crypt_id != 0:
+                  sys.exit("This IPA is still FairPlay-encrypted (App Store build). Use a decrypted IPA.")
+
               # Check if library already exists by examining load commands
               already_loaded = any(
                   lib.name == dylib_ref 
@@ -238,6 +244,9 @@ jobs:
 
       - name: Enable Custom Localize Manager
         run: python3 scripts/patch_custom_localize.py "$APP_DIR/Frameworks/UnityFramework.framework/UnityFramework"
+
+      - name: Install event hook sites
+        run: python3 scripts/patch_hooks.py "$APP_DIR/Frameworks/UnityFramework.framework/UnityFramework"
 
       - name: Re-sign app bundle (ad-hoc)
         run: |

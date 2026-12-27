@@ -167,7 +167,7 @@ workflows:
           MONO_PACKAGE="microsoft.netcore.app.runtime.mono.ios-arm64"
           MONO_SHA256="715c6e4c262d71effd3e2c7d5d673833274a7191bf80f89bad33700af79c167d"
 
-          if [[ ! -f mono/.ref ]] || [[ "$(cat mono/.ref)" != "$MONO_VERSION" ]] || [[ ! -f mono/bcl/System.Private.CoreLib.dll ]]; then
+          if [[ ! -f mono/.ref ]] || [[ "$(cat mono/.ref)" != "$MONO_VERSION" ]] || [[ ! -f mono/bcl/System.Private.CoreLib.dll ]] || [[ ! -f mono/libSystem.Security.Cryptography.Native.Apple.a ]]; then
             rm -rf mono mono-src mono.nupkg
             mkdir -p mono
             curl -fsSL --retry 3 --retry-all-errors \
@@ -182,6 +182,7 @@ workflows:
             cp mono-src/runtimes/ios-arm64/native/libmono-component-hot_reload-stub-static.a mono/
             cp mono-src/runtimes/ios-arm64/native/libmono-component-marshal-ilgen-static.a mono/
             cp mono-src/runtimes/ios-arm64/native/libSystem.Native.a mono/
+            cp mono-src/runtimes/ios-arm64/native/libSystem.Security.Cryptography.Native.Apple.a mono/
             cp mono-src/runtimes/ios-arm64/native/libSystem.Globalization.Native.a mono/
             cp mono-src/runtimes/ios-arm64/native/libSystem.IO.Compression.Native.a mono/
             mkdir -p mono/bcl
@@ -287,6 +288,11 @@ workflows:
             "-p:ZsilManagedDir=$PWD/mono/bcl" -o mono/bootstrap
           cp mono/bootstrap/ZsilBootstrap.dll mono/bcl/ZsilBootstrap.dll
 
+          rm -rf mono/interopgen ZsilInteropGen.zip
+          dotnet publish src/Mods/lethe/managed/ZsilInteropGen/ZsilInteropGen.csproj -c Release \
+            "-p:ZsilManagedDir=$PWD/mono/bcl" -o mono/interopgen
+          (cd mono/interopgen && zip -q -r ../../ZsilInteropGen.zip .)
+
           rm -f mono/lethe-runtime.zip
           (cd mono/bcl && zip -q -r ../lethe-runtime.zip .)
           ls -l mono/lethe-runtime.zip
@@ -389,6 +395,9 @@ workflows:
             mono/libmono-component-hot_reload-stub-static.a \
             mono/libmono-component-marshal-ilgen-static.a \
             -Wl,-force_load,mono/libSystem.Native.a \
+            -Wl,-force_load,mono/libSystem.Security.Cryptography.Native.Apple.a \
+            -L"$(xcrun --sdk iphoneos --show-sdk-path)/usr/lib/swift" \
+            -L"$(dirname "$(xcrun -f swiftc)")/../lib/swift/iphoneos" \
             -Wl,-force_load,mono/libSystem.Globalization.Native.a \
             -Wl,-force_load,mono/libSystem.IO.Compression.Native.a \
             -o ZSingularity.dylib
@@ -453,6 +462,7 @@ workflows:
           gh release create nightly \
             ZSingularity.dylib \
             ZSRamDonor.appex.zip \
+            ZsilInteropGen.zip \
             --repo "$REPO" \
             --title "Nightly build ${BUILD_NUMBER}" \
             --notes "Automated nightly build ${BUILD_NUMBER} (commit ${CM_COMMIT})." \
@@ -462,4 +472,5 @@ workflows:
     artifacts:
       - ZSingularity.dylib
       - ZSRamDonor.appex.zip
+      - ZsilInteropGen.zip
       - Astc.metallib

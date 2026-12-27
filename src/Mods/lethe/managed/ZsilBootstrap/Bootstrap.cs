@@ -87,7 +87,7 @@ namespace ZsilBootstrap
 
     public static class Bootstrap
     {
-        private const string MarkerName = ".zsil-interop";
+        private const string MarkerName = "zsil-interop.txt";
         private const string DummyFolderName = ".dummy";
         private static bool s_formatRegistered;
 
@@ -113,8 +113,11 @@ namespace ZsilBootstrap
             Console.WriteLine("[ZsilBootstrap] interop=" + (interopDir ?? ""));
             try
             {
-                bool generated = EnsureInterop(gameBinary, metadata, unityVersion, interopDir);
-                Console.WriteLine("[ZsilBootstrap] interop " + (generated ? "generated" : "reused"));
+                if (!HasPrebuiltInterop(metadata, unityVersion, interopDir))
+                {
+                    Console.WriteLine("[ZsilBootstrap] prebuilt interop is missing or does not match this game version, run the Build IL2CPP Interop workflow and copy Interop into the app's documents");
+                    return 1;
+                }
                 int loaded = InstallResolver(interopDir);
                 Console.WriteLine("[ZsilBootstrap] preloaded " + loaded + " interop assemblies");
                 try
@@ -226,29 +229,26 @@ namespace ZsilBootstrap
             return 0;
         }
 
-        public static string ComputeMarker(string gameBinary, string metadata, string unityVersion)
+        public static string PrebuiltMarker(string metadata, string unityVersion)
         {
-            long binarySize = File.Exists(gameBinary) ? new FileInfo(gameBinary).Length : -1;
             long metadataSize = File.Exists(metadata) ? new FileInfo(metadata).Length : -1;
-            return (unityVersion ?? "") + "|" + binarySize + "|" + metadataSize + "|v1";
+            return (unityVersion ?? "") + "|" + metadataSize + "|v1";
         }
 
-        public static bool EnsureInterop(string gameBinary, string metadata, string unityVersion, string interopDir)
+        public static bool HasPrebuiltInterop(string metadata, string unityVersion, string interopDir)
+        {
+            if (string.IsNullOrEmpty(interopDir)) return false;
+            string markerPath = Path.Combine(interopDir, MarkerName);
+            return File.Exists(markerPath) && File.ReadAllText(markerPath) == PrebuiltMarker(metadata, unityVersion);
+        }
+
+        public static void PrebuildInterop(string gameBinary, string metadata, string unityVersion, string interopDir)
         {
             if (string.IsNullOrEmpty(interopDir)) throw new ArgumentException("interop directory is required");
-            string markerPath = Path.Combine(interopDir, MarkerName);
-            string marker = ComputeMarker(gameBinary, metadata, unityVersion);
-            if (File.Exists(markerPath) && File.ReadAllText(markerPath) == marker &&
-                Directory.Exists(interopDir) && Directory.EnumerateFiles(interopDir, "*.dll").Any())
-            {
-                return false;
-            }
+            if (Directory.Exists(interopDir)) Directory.Delete(interopDir, true);
             Directory.CreateDirectory(interopDir);
-            foreach (string old in Directory.EnumerateFiles(interopDir, "*.dll")) File.Delete(old);
-            if (File.Exists(markerPath)) File.Delete(markerPath);
             GenerateInterop(gameBinary, metadata, unityVersion, interopDir);
-            File.WriteAllText(markerPath, marker);
-            return true;
+            File.WriteAllText(Path.Combine(interopDir, MarkerName), PrebuiltMarker(metadata, unityVersion));
         }
 
         public static void GenerateInterop(string gameBinary, string metadata, string unityVersion, string interopDir)
