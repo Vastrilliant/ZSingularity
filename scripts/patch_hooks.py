@@ -1,3 +1,4 @@
+import bisect
 import mmap
 import struct
 import sys
@@ -271,6 +272,128 @@ def existing_cave(buf, segments, text, off):
     return cave
 
 
+def symbol_addresses(buf, base):
+    ncmds = struct.unpack_from("<I", buf, base + 16)[0]
+    p = base + 32
+    symbols = {}
+    starts = []
+    text_va = 0
+    table = None
+    blob = None
+    for _ in range(ncmds):
+        cmd, size = struct.unpack_from("<II", buf, p)
+        if cmd == 0x2:
+            table = struct.unpack_from("<IIII", buf, p + 8)
+        elif cmd == 0x26:
+            blob = struct.unpack_from("<II", buf, p + 8)
+        elif cmd == 0x19 and bytes(buf[p + 8:p + 24]).split(b"\0", 1)[0] == b"__TEXT":
+            text_va = struct.unpack_from("<Q", buf, p + 24)[0]
+        p += size
+    if table:
+        symoff, count, stroff, strsize = table
+        strings = bytes(buf[base + stroff:base + stroff + strsize])
+        for i in range(count):
+            strx, kind, _sect, _desc, value = struct.unpack_from("<IBBHQ", buf, base + symoff + i * 16)
+            if strx and (kind & 0x0E) == 0x0E:
+                symbols[strings[strx:strings.index(b"\0", strx)].decode("ascii", "replace")] = value
+    if blob:
+        address = text_va
+        delta = shift = 0
+        for byte in bytes(buf[base + blob[0]:base + blob[0] + blob[1]]):
+            delta |= (byte & 0x7F) << shift
+            shift += 7
+            if byte & 0x80:
+                continue
+            if not delta:
+                break
+            address += delta
+            starts.append(address)
+            delta = shift = 0
+    return symbols, starts
+
+
+class Locator:
+    def __init__(self, buf, base, segments):
+        self.buf = buf
+        self.segments = segments
+        self.symbols, self.starts = symbol_addresses(buf, base)
+
+    def word(self, va):
+        return struct.unpack_from("<I", self.buf, va_to_off(self.segments, va))[0]
+
+    def size(self, va):
+        i = bisect.bisect_right(self.starts, va)
+        if i == 0 or i >= len(self.starts) or self.starts[i - 1] != va:
+            return 0
+        return self.starts[i] - va
+
+    def target(self, at):
+        imm = self.word(at) & 0x3FFFFFF
+        if imm & (1 << 25):
+            imm -= 1 << 26
+        return at + imm * 4
+
+    def follow(self, va):
+        for _ in range(8):
+            size = self.size(va)
+            if not va or size == 0 or size > 8 or (self.word(va + size - 4) >> 26) != 5:
+                break
+            va = self.target(va + size - 4)
+        return va
+
+    def export(self, name):
+        return self.follow(self.symbols.get("_" + name, 0))
+
+    def first_call(self, va):
+        for at in range(va, va + self.size(va), 4):
+            if (self.word(at) >> 26) == 37:
+                return self.follow(self.target(at))
+        return 0
+
+    def tail_call(self, va):
+        size = self.size(va)
+        found = set()
+        for at in range(va, va + size, 4):
+            if (self.word(at) >> 26) == 5 and not va <= self.target(at) < va + size:
+                found.add(self.target(at))
+        return self.follow(found.pop()) if len(found) == 1 else 0
+
+    def call_with_stack_x1(self, va):
+        for at in range(va, va + self.size(va), 4):
+            if (self.word(at) >> 26) != 37:
+                continue
+            for back in (4, 8, 12):
+                if at - back >= va and (self.word(at - back) & 0xFFC003FF) == 0x910003E1:
+                    return self.follow(self.target(at))
+        return 0
+
+    def packing_wrapper(self, callee):
+        found = []
+        for start, end in zip(self.starts, self.starts[1:]):
+            if not callee or end - start > 64:
+                continue
+            words = [(at, self.word(at)) for at in range(start, end, 4)]
+            if (any((w & 0xFFC07FFF) == 0xA90007E0 for _at, w in words)
+                    and any((w & 0xFFC003FF) == 0xF90003E2 for _at, w in words)
+                    and any((w >> 26) == 37 and self.target(at) == callee for at, w in words)):
+                found.append(start)
+        return found[0] if len(found) == 1 else 0
+
+    def interop_targets(self):
+        virtual = self.export("il2cpp_object_get_virtual_method")
+        image_class = self.export("il2cpp_image_get_class")
+        static_get = self.export("il2cpp_field_static_get_value")
+        return [
+            ("Il2CppInterop.GenericMethod_GetMethod",
+             self.packing_wrapper(self.first_call(self.tail_call(virtual)))),
+            ("Il2CppInterop.GetTypeInfoFromTypeDefinitionIndex",
+             self.tail_call(self.tail_call(image_class))),
+            ("Il2CppInterop.GetFieldDefaultValue", self.call_with_stack_x1(static_get)),
+            ("Il2CppInterop.Class_FromIl2CppType", self.export("il2cpp_class_from_il2cpp_type")),
+            ("Il2CppInterop.Class_FromName", self.export("il2cpp_class_from_name")),
+        ]
+
+
 def main():
     if len(sys.argv) != 2:
         print("usage: patch_hooks.py <UnityFramework binary>", file=sys.stderr)
@@ -312,6 +435,7 @@ def main():
             applied = []
             already = []
             problems = []
+            sites = []
             for (name, _h), h, words in zip(TARGETS, hits, targets):
                 h = [x for x in h if x[1] or existing_cave(buf, segments, text, x[0]) is not None]
                 if len(h) > 1:
@@ -327,7 +451,21 @@ def main():
                 if not pristine:
                     already.append(name)
                     continue
-                displaced = list(words[:STUB_WORDS])
+                sites.append((name, off))
+
+            locator = Locator(buf, _base, segments)
+            for name, va in locator.interop_targets():
+                if not va or locator.size(va) < 16:
+                    problems.append("%s: not found" % name)
+                    continue
+                off = va_to_off(segments, va)
+                if existing_cave(buf, segments, text, off) is not None:
+                    already.append(name)
+                    continue
+                sites.append((name, off))
+
+            for name, off in sites:
+                displaced = list(struct.unpack_from("<%dI" % STUB_WORDS, buf, off))
                 if not all(pc_independent(w) for w in displaced):
                     problems.append("%s: entry instructions are position dependent" % name)
                     continue

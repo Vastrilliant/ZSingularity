@@ -25,6 +25,7 @@ typedef struct ZsilDetourRecord {
     uint8_t original[ZSIL_DETOUR_MAX_OVERWRITE * 4];
     uint32_t overwriteCount;
     void *trampoline;
+    void **slot;
     int applied;
     struct ZsilDetourRecord *next;
 } ZsilDetourRecord;
@@ -154,6 +155,23 @@ static size_t a64_relocate(const uint32_t *in, int count, uint64_t from, uint32_
     out[n++] = (uint32_t)resume;
     out[n++] = (uint32_t)(resume >> 32);
     return n;
+}
+
+static int64_t a64_adrp_offset(uint32_t w) {
+    return a64_signed((((w >> 5) & 0x7FFFFu) << 2) | ((w >> 29) & 3u), 21) * 4096;
+}
+
+static int a64_patched_site(uintptr_t function, uintptr_t *outCave, void ***outSlot) {
+    uint32_t e0 = a64_word(function), e1 = a64_word(function + 4), e2 = a64_word(function + 8);
+    if ((e0 & 0x9F00001Fu) != 0x90000010u || (e1 & 0xFFC003FFu) != 0x91000210u || e2 != 0xD61F0200u) return 0;
+    uintptr_t cave = (function & ~(uintptr_t)0xFFF) + (uintptr_t)a64_adrp_offset(e0) + ((e1 >> 10) & 0xFFFu);
+    uint32_t c0 = a64_word(cave), c1 = a64_word(cave + 4);
+    if ((c0 & 0x9F00001Fu) != 0x90000010u || (c1 & 0xFFC003FFu) != 0xF9400210u) return 0;
+    if (a64_word(cave + 8) != 0xB4000050u || a64_word(cave + 12) != 0xD61F0200u) return 0;
+    uintptr_t slot = (cave & ~(uintptr_t)0xFFF) + (uintptr_t)a64_adrp_offset(c0) + (((c1 >> 10) & 0xFFFu) << 3);
+    *outCave = cave;
+    *outSlot = (void **)slot;
+    return 1;
 }
 
 typedef struct {
@@ -452,7 +470,26 @@ static int detour_prepare_pool(void *target, void *replacement, void **outTrampo
     return 1;
 }
 
+static int detour_prepare_site(void *target, void *replacement, uintptr_t cave, void **slot, void **outTrampoline) {
+    ZsilDetourRecord *rec = (ZsilDetourRecord *)calloc(1, sizeof(ZsilDetourRecord));
+    if (!rec) return 0;
+    rec->target = target;
+    rec->replacement = replacement;
+    rec->slot = slot;
+    rec->trampoline = (void *)(cave + 16);
+    rec->next = gRecords;
+    gRecords = rec;
+    *outTrampoline = rec->trampoline;
+    detour_log(1, "prepared patched site %p -> %p (slot %p)", target, replacement, (void *)slot);
+    return 1;
+}
+
 static int detour_prepare_locked(void *target, void *replacement, void **outTrampoline) {
+    uintptr_t cave = 0;
+    void **slot = NULL;
+    if (a64_patched_site((uintptr_t)target, &cave, &slot)) {
+        return detour_prepare_site(target, replacement, cave, slot, outTrampoline);
+    }
     if (zsil_jit_uses_pool()) return detour_prepare_pool(target, replacement, outTrampoline);
     size_t pageSize = (size_t)vm_page_size;
     if (pageSize == 0) pageSize = 0x4000;
@@ -507,6 +544,12 @@ static int detour_prepare_locked(void *target, void *replacement, void **outTram
 
 static int detour_apply_locked(ZsilDetourRecord *rec) {
     if (rec->applied) return 1;
+    if (rec->slot) {
+        __atomic_store_n(rec->slot, rec->replacement, __ATOMIC_RELEASE);
+        rec->applied = 1;
+        detour_log(1, "applied patched site %p -> %p", rec->target, rec->replacement);
+        return 1;
+    }
     if (zsil_jit_uses_pool()) {
         uint64_t replacement = (uint64_t)(uintptr_t)rec->replacement;
         uint32_t jump[4] = { 0x58000051u, 0xD61F0220u, (uint32_t)replacement, (uint32_t)(replacement >> 32) };
@@ -576,7 +619,12 @@ int zsil_detour_remove(void *target) {
     int ok = 0;
     if (rec && rec->applied) {
 #if defined(__APPLE__) && defined(__aarch64__)
-        ok = detour_patch_code(rec->target, rec->original, (size_t)rec->overwriteCount * 4);
+        if (rec->slot) {
+            __atomic_store_n(rec->slot, (void *)0, __ATOMIC_RELEASE);
+            ok = 1;
+        } else {
+            ok = detour_patch_code(rec->target, rec->original, (size_t)rec->overwriteCount * 4);
+        }
         if (ok) {
             rec->applied = 0;
             detour_log(1, "removed detour %p", rec->target);

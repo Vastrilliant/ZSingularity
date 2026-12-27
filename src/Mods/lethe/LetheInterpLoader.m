@@ -1,5 +1,6 @@
 #import "LetheInterpLoader.h"
 #import "Lethe.dll.h"
+#import "ZsilJitScript.h"
 #import "Mods.h"
 #import "IL2CppIntrospection.h"
 #import "ZsilHostBridge.h"
@@ -302,7 +303,7 @@ static void LMRunOnAttachedThread(dispatch_block_t work) {
     components.queryItems = @[
         [NSURLQueryItem queryItemWithName:@"bundle-id" value:NSBundle.mainBundle.bundleIdentifier],
         [NSURLQueryItem queryItemWithName:@"pid" value:@(getpid()).stringValue],
-        [NSURLQueryItem queryItemWithName:@"script-name" value:@"universal.js"],
+        [NSURLQueryItem queryItemWithName:@"script-data" value:kZsilJitScriptBase64],
     ];
     [UIApplication.sharedApplication openURL:components.URL options:@{} completionHandler:^(BOOL success) {
         if (success) return;

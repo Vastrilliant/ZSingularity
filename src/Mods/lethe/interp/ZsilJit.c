@@ -632,17 +632,57 @@ int zsil_jit_is_traced(void) {
 }
 
 #if defined(__APPLE__) && defined(__aarch64__)
+#define ZSIL_JIT_SCRIPT_MAGIC 0x5a534a31ull
+
+static int gScriptCanPatch;
+
 __attribute__((noinline))
 static void *zsil_brk_prepare(void *addr, size_t len) {
     register void *x0 __asm__("x0") = addr;
-    register size_t x1 __asm__("x1") = len;
+    register uint64_t x1 __asm__("x1") = len;
     __asm__ volatile(
         "mov x16, #1\n"
         "brk #0xf00d\n"
+        : "+r"(x0), "+r"(x1)
+        :
+        : "x16", "memory");
+    if (x1 == ZSIL_JIT_SCRIPT_MAGIC) gScriptCanPatch = 1;
+    return x0;
+}
+
+__attribute__((noinline))
+static uint64_t zsil_brk_patch(void *target, const void *bytes, size_t length) {
+    register uint64_t x0 __asm__("x0") = (uint64_t)(uintptr_t)target;
+    register const void *x1 __asm__("x1") = bytes;
+    register size_t x2 __asm__("x2") = length;
+    __asm__ volatile(
+        "mov x16, #90\n"
+        "brk #0xf00d\n"
         : "+r"(x0)
-        : "r"(x1)
+        : "r"(x1), "r"(x2)
         : "x16", "memory");
     return x0;
+}
+
+typedef uint64_t (*ZsilProbeFn)(int stat);
+
+static ZsilProbeFn zsil_patch_probe(void) {
+    if (!gScriptCanPatch) return NULL;
+    ZsilProbeFn probe = (ZsilProbeFn)dlsym(RTLD_DEFAULT, "il2cpp_stats_get_value");
+    if (!probe) {
+        jit_log(2, "patch probe: il2cpp_stats_get_value not found");
+        return NULL;
+    }
+    static const uint32_t code[2] = { 0xD2800540u, 0xD65F03C0u };
+    jit_log(1, "patch probe: %p returns %llu before patching", (void *)probe, (unsigned long long)probe(99));
+    if (!zsil_brk_patch((void *)probe, code, sizeof(code))) {
+        jit_log(2, "patch probe: the debugger refused the write");
+        return NULL;
+    }
+    sys_icache_invalidate((void *)probe, sizeof(code));
+    jit_log(1, "patch probe: written, calling while attached");
+    jit_log(1, "patch probe: attached call returned %llu (expected 42)", (unsigned long long)probe(99));
+    return probe;
 }
 
 __attribute__((noinline))
@@ -685,7 +725,12 @@ static int zsil_prepare_pool(void) {
     }
     jit_log(1, "prepared a %zu MB JIT pool at %p, detaching the debugger", size >> 20, pool);
 #if defined(__aarch64__)
+    ZsilProbeFn probe = zsil_patch_probe();
     zsil_brk_detach();
+    if (probe) {
+        jit_log(1, "patch probe: detached, calling again, debugger attached: %d", zsil_jit_is_traced());
+        jit_log(1, "patch probe: detached call returned %llu (expected 42)", (unsigned long long)probe(99));
+    }
 #endif
     if (!zsil_wx_install_handlers()) {
         jit_set_error("JIT is not usable: could not install the write fault handlers");
