@@ -77,6 +77,7 @@ static int keeps_pool_protection(const char *caller, uint64_t address, uint64_t 
         mono_log(1, "%s(0x%llx, %llu, %d) %s", caller, (unsigned long long)address,
                  (unsigned long long)length, prot, owned ? "ignored for JIT pool" : "passed through");
     }
+    if (!owned && (prot & VM_PROT_EXECUTE)) zsil_jit_mirror_exec((const void *)(uintptr_t)address, (size_t)length);
     return owned;
 }
 

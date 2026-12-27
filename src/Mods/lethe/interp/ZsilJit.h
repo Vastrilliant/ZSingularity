@@ -23,6 +23,7 @@ int zsil_jit_cs_status(uint32_t *flags);
 int zsil_jit_is_debugged(void);
 int zsil_jit_is_traced(void);
 int zsil_jit_owns_range(const void *address, size_t length);
+void zsil_jit_mirror_exec(const void *address, size_t length);
 int zsil_jit_install_trap_handler(void);
 void *zsil_jit_prepare_region(void *addr, size_t len);
 int zsil_jit_acquire(void);

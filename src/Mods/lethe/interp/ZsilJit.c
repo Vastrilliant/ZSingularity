@@ -191,9 +191,70 @@ static int zsil_wx_register(void *rx, size_t size) {
     return ok;
 }
 
+#define ZSIL_MIRROR_MAX 256
+
+typedef struct {
+    uintptr_t start;
+    size_t size;
+    uint8_t *copy;
+} ZsilMirror;
+
+static ZsilMirror gMirrors[ZSIL_MIRROR_MAX];
+static unsigned gMirrorCount;
+static pthread_mutex_t gMirrorLock = PTHREAD_MUTEX_INITIALIZER;
+
+static void *zsil_pool_alloc(size_t length);
+
+void zsil_jit_mirror_exec(const void *address, size_t length) {
+    uintptr_t mask = ZSIL_JIT_PAGE_SIZE - 1;
+    uintptr_t start = (uintptr_t)address & ~mask;
+    size_t size = (((uintptr_t)address + length + mask) & ~mask) - start;
+    if (!size) return;
+    pthread_mutex_lock(&gMirrorLock);
+    unsigned i = 0;
+    while (i < gMirrorCount && !(start >= gMirrors[i].start && start + size <= gMirrors[i].start + gMirrors[i].size)) i++;
+    if (i == gMirrorCount) {
+        if (gMirrorCount < ZSIL_MIRROR_MAX) {
+            gMirrors[i].start = start;
+            gMirrors[i].size = size;
+            gMirrors[i].copy = NULL;
+            gMirrorCount++;
+        } else {
+            jit_log(2, "executable mirror table is full");
+        }
+    }
+    pthread_mutex_unlock(&gMirrorLock);
+}
+
+static uint64_t zsil_mirror_redirect(uint64_t pc) {
+    uint64_t redirected = 0;
+    pthread_mutex_lock(&gMirrorLock);
+    unsigned i = gMirrorCount;
+    while (i--) {
+        ZsilMirror *m = &gMirrors[i];
+        if (pc < m->start || pc - m->start >= m->size) continue;
+        if (!m->copy) m->copy = (uint8_t *)zsil_pool_alloc(m->size);
+        if (!m->copy) break;
+        void *writable = zsil_wx_alias((uint64_t)(uintptr_t)m->copy, m->size);
+        if (!writable) break;
+        memcpy(writable, (const void *)m->start, m->size);
+        sys_icache_invalidate(m->copy, m->size);
+        redirected = (uint64_t)(uintptr_t)m->copy + (pc - m->start);
+        break;
+    }
+    pthread_mutex_unlock(&gMirrorLock);
+    return redirected;
+}
+
 static int zsil_wx_handle(arm_thread_state64_t *ss, const arm_neon_state64_t *ns, uint64_t far) {
     uint64_t pc = ss->__pc;
-    if (pc == far || (pc & 3)) return 0;
+    if (pc & 3) return 0;
+    if (pc == far) {
+        uint64_t target = zsil_mirror_redirect(pc);
+        if (!target) return 0;
+        ss->__pc = target;
+        return 1;
+    }
     if (!zsil_wx_alias(far, 1)) return 0;
     ZsilWxCpu cpu;
     for (int i = 0; i < 29; i++) cpu.x[i] = ss->__x[i];
