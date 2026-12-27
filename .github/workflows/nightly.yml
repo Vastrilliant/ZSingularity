@@ -201,6 +201,51 @@ jobs:
           fi
 
           ls -l mono/libmonosgen-2.0.a mono/bcl/System.Private.CoreLib.dll
+      - name: Cache JIT-enabled Mono runtime
+        uses: actions/cache@v4
+        with:
+          path: mono-jit
+          key: mono-jit-v9.0.23-jit1
+
+      - name: Build JIT-enabled Mono runtime
+        run: |
+          set -euo pipefail
+
+          MONO_TAG="v9.0.23"
+          JIT_REF="${MONO_TAG}-jit1"
+          LIBS=(
+            libmonosgen-2.0.a
+            libmono-component-debugger-stub-static.a
+            libmono-component-diagnostics_tracing-stub-static.a
+            libmono-component-hot_reload-stub-static.a
+            libmono-component-marshal-ilgen-static.a
+          )
+
+          if [[ ! -f mono-jit/.ref ]] || [[ "$(cat mono-jit/.ref)" != "$JIT_REF" ]]; then
+            command -v cmake >/dev/null 2>&1 || brew install cmake
+            rm -rf mono-jit dotnet-runtime
+            git clone --depth 1 --branch "$MONO_TAG" https://github.com/dotnet/runtime.git dotnet-runtime
+            sed -i '' 's/-DENABLE_MINIMAL=jit,logging/-DENABLE_MINIMAL=logging/' dotnet-runtime/src/mono/mono.proj
+            grep -q -- '-DENABLE_MINIMAL=logging' dotnet-runtime/src/mono/mono.proj
+            (cd dotnet-runtime && ./build.sh -s mono.runtime -os ios -arch arm64 -c Release)
+            mkdir -p mono-jit
+            for lib in "${LIBS[@]}"; do
+              built="$(find dotnet-runtime/artifacts -name "$lib" -type f | head -n 1)"
+              test -n "$built"
+              cp "$built" "mono-jit/$lib"
+            done
+            rm -rf dotnet-runtime
+            printf '%s\n' "$JIT_REF" > mono-jit/.ref
+          fi
+
+          nm mono-jit/libmonosgen-2.0.a > mono-jit/symbols.txt 2>/dev/null
+          grep -q '_mono_arch_output_basic_block$' mono-jit/symbols.txt
+          rm mono-jit/symbols.txt
+
+          for lib in "${LIBS[@]}"; do
+            cp "mono-jit/$lib" "mono/$lib"
+          done
+
       - name: Build managed bootstrap
         run: |
           set -euo pipefail
