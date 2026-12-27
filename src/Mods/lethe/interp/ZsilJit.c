@@ -473,6 +473,14 @@ int zsil_jit_owns_range(const void *address, size_t length) {
 #endif
 }
 
+int zsil_jit_uses_pool(void) {
+#if defined(__APPLE__)
+    return gPool != 0;
+#else
+    return 0;
+#endif
+}
+
 int zsil_jit_install_trap_handler(void) {
 #if defined(__APPLE__)
     struct sigaction sa;

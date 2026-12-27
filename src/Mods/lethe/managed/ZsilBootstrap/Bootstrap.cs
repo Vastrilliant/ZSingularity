@@ -122,6 +122,15 @@ namespace ZsilBootstrap
                 Console.WriteLine("[ZsilBootstrap] preloaded " + loaded + " interop assemblies");
                 try
                 {
+                    var modules = System.Diagnostics.Process.GetCurrentProcess().Modules.Cast<System.Diagnostics.ProcessModule>().ToList();
+                    Console.WriteLine("[ZsilBootstrap] process modules=" + modules.Count + " UnityFramework=" + modules.Count(m => m.ModuleName == "UnityFramework"));
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine("[ZsilBootstrap] process modules unavailable: " + ex.Message);
+                }
+                try
+                {
                     bool started = InitializeIl2CppInterop(unityVersion);
                     Console.WriteLine("[ZsilBootstrap] Il2CppInterop runtime " + (started ? "started" : "not started"));
                 }

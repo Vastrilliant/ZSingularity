@@ -1,5 +1,6 @@
 #include "ZsilDetour.h"
 #include "zsil_hook.h"
+#include "ZsilJit.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -130,6 +131,10 @@ static int detour_patch_code(void *addr, const void *bytes, size_t length) {
 }
 
 static int detour_prepare_locked(void *target, void *replacement, void **outTrampoline) {
+    if (zsil_jit_uses_pool()) {
+        detour_log(2, "refusing to patch signed code at %p while JIT runs from the debugger pool", target);
+        return 0;
+    }
     size_t pageSize = (size_t)vm_page_size;
     if (pageSize == 0) pageSize = 0x4000;
     uint8_t *page = detour_alloc_near(target, pageSize);

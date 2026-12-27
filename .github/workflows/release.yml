@@ -324,6 +324,7 @@ jobs:
           dotnet build src/Mods/lethe/managed/ZsilBootstrap/ZsilBootstrap.csproj -c Release \
             "-p:ZsilManagedDir=$PWD/mono/bcl" -o mono/bootstrap
           cp mono/bootstrap/ZsilBootstrap.dll mono/bcl/ZsilBootstrap.dll
+          python3 scripts/patch_il2cppinterop.py mono/bcl/Il2CppInterop.Runtime.dll
 
           rm -rf mono/interopgen ZsilInteropGen.zip
           dotnet publish src/Mods/lethe/managed/ZsilInteropGen/ZsilInteropGen.csproj -c Release \
