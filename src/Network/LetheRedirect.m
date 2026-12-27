@@ -644,9 +644,9 @@ __attribute__((constructor)) static void LRBootstrap(void) {
     @autoreleasepool {
         gLetheLogging = [LetheRedirect isLoggingEnabled];
         gLetheMode = LRApplyProfile([LetheRedirect isModeRequested]);
+        if (gLetheMode) [LetheInterpLoader startJitCheck];
         if (gLetheLogging || gLetheMode) LRInstall();
         if (gLetheMode) {
-            [LetheInterpLoader startJitCheck];
             [LetheMods startContentLoading];
             NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
             ZLog(@"[Lethe] Documents: %@", [[NSFileManager.defaultManager contentsOfDirectoryAtPath:documents error:nil] componentsJoinedByString:@", "]);

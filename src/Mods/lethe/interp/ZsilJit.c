@@ -188,28 +188,107 @@ static int zsil_wx_register(void *rx, size_t size) {
     return ok;
 }
 
-static int zsil_wx_handle(ucontext_t *uc) {
-    uint64_t pc = uc->uc_mcontext->__ss.__pc;
-    uint64_t far = uc->uc_mcontext->__es.__far;
+static int zsil_wx_handle(arm_thread_state64_t *ss, const arm_neon_state64_t *ns, uint64_t far) {
+    uint64_t pc = ss->__pc;
     if (pc == far || (pc & 3)) return 0;
     if (!zsil_wx_alias(far, 1)) return 0;
     ZsilWxCpu cpu;
-    for (int i = 0; i < 29; i++) cpu.x[i] = uc->uc_mcontext->__ss.__x[i];
-    cpu.x[29] = uc->uc_mcontext->__ss.__fp;
-    cpu.x[30] = uc->uc_mcontext->__ss.__lr;
-    cpu.sp = uc->uc_mcontext->__ss.__sp;
-    memcpy(cpu.v, uc->uc_mcontext->__ns.__v, sizeof(cpu.v));
+    for (int i = 0; i < 29; i++) cpu.x[i] = ss->__x[i];
+    cpu.x[29] = ss->__fp;
+    cpu.x[30] = ss->__lr;
+    cpu.sp = ss->__sp;
+    memcpy(cpu.v, ns->__v, sizeof(cpu.v));
     if (!zsil_wx_emulate(*(const uint32_t *)(uintptr_t)pc, &cpu, zsil_wx_alias)) return 0;
-    for (int i = 0; i < 29; i++) uc->uc_mcontext->__ss.__x[i] = cpu.x[i];
-    uc->uc_mcontext->__ss.__fp = cpu.x[29];
-    uc->uc_mcontext->__ss.__lr = cpu.x[30];
-    uc->uc_mcontext->__ss.__sp = cpu.sp;
-    uc->uc_mcontext->__ss.__pc = pc + 4;
+    for (int i = 0; i < 29; i++) ss->__x[i] = cpu.x[i];
+    ss->__fp = cpu.x[29];
+    ss->__lr = cpu.x[30];
+    ss->__sp = cpu.sp;
+    ss->__pc = pc + 4;
     return 1;
 }
 
+#pragma pack(push, 4)
+typedef struct {
+    mach_msg_header_t header;
+    mach_msg_body_t body;
+    mach_msg_port_descriptor_t thread;
+    mach_msg_port_descriptor_t task;
+    NDR_record_t ndr;
+    exception_type_t exception;
+    mach_msg_type_number_t codeCount;
+    int64_t code[2];
+    uint8_t trailer[128];
+} ZsilExcRequest;
+
+typedef struct {
+    mach_msg_header_t header;
+    NDR_record_t ndr;
+    kern_return_t result;
+} ZsilExcReply;
+#pragma pack(pop)
+
+static mach_port_t gExceptionPort;
+
+static int zsil_wx_handle_thread(thread_act_t thread) {
+    arm_thread_state64_t ss;
+    arm_neon_state64_t ns;
+    arm_exception_state64_t es;
+    mach_msg_type_number_t ssCount = ARM_THREAD_STATE64_COUNT;
+    mach_msg_type_number_t nsCount = ARM_NEON_STATE64_COUNT;
+    mach_msg_type_number_t esCount = ARM_EXCEPTION_STATE64_COUNT;
+    if (thread_get_state(thread, ARM_THREAD_STATE64, (thread_state_t)&ss, &ssCount) != KERN_SUCCESS) return 0;
+    if (thread_get_state(thread, ARM_NEON_STATE64, (thread_state_t)&ns, &nsCount) != KERN_SUCCESS) return 0;
+    if (thread_get_state(thread, ARM_EXCEPTION_STATE64, (thread_state_t)&es, &esCount) != KERN_SUCCESS) return 0;
+    if (!zsil_wx_handle(&ss, &ns, es.__far)) return 0;
+    return thread_set_state(thread, ARM_THREAD_STATE64, (thread_state_t)&ss, ssCount) == KERN_SUCCESS;
+}
+
+static void *zsil_wx_exception_thread(void *unused) {
+    (void)unused;
+    for (;;) {
+        ZsilExcRequest request;
+        memset(&request, 0, sizeof(request));
+        if (mach_msg(&request.header, MACH_RCV_MSG, 0, sizeof(request), gExceptionPort,
+                     MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL) != MACH_MSG_SUCCESS) continue;
+        ZsilExcReply reply;
+        memset(&reply, 0, sizeof(reply));
+        reply.header.msgh_bits = MACH_MSGH_BITS(MACH_MSGH_BITS_REMOTE(request.header.msgh_bits), 0);
+        reply.header.msgh_remote_port = request.header.msgh_remote_port;
+        reply.header.msgh_size = sizeof(reply);
+        reply.header.msgh_id = request.header.msgh_id + 100;
+        reply.ndr = request.ndr;
+        reply.result = zsil_wx_handle_thread(request.thread.name) ? KERN_SUCCESS : KERN_FAILURE;
+        mach_port_deallocate(mach_task_self(), request.thread.name);
+        mach_port_deallocate(mach_task_self(), request.task.name);
+        mach_msg(&reply.header, MACH_SEND_MSG, sizeof(reply), 0, MACH_PORT_NULL,
+                 MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
+    }
+    return NULL;
+}
+
+static int zsil_wx_claim_exceptions(void) {
+    pthread_mutex_lock(&gRegionLock);
+    if (!gExceptionPort) {
+        mach_port_t port = MACH_PORT_NULL;
+        pthread_t thread;
+        if (mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &port) == KERN_SUCCESS &&
+            mach_port_insert_right(mach_task_self(), port, port, MACH_MSG_TYPE_MAKE_SEND) == KERN_SUCCESS) {
+            gExceptionPort = port;
+            if (pthread_create(&thread, NULL, zsil_wx_exception_thread, NULL) == 0) pthread_detach(thread);
+            else gExceptionPort = MACH_PORT_NULL;
+        }
+    }
+    int ok = gExceptionPort != MACH_PORT_NULL &&
+             task_set_exception_ports(mach_task_self(), EXC_MASK_BAD_ACCESS, gExceptionPort,
+                                      (exception_behavior_t)(EXCEPTION_DEFAULT | MACH_EXCEPTION_CODES),
+                                      ARM_THREAD_STATE64) == KERN_SUCCESS;
+    pthread_mutex_unlock(&gRegionLock);
+    return ok;
+}
+
 static void zsil_wx_fault_handler(int sig, siginfo_t *info, void *context) {
-    if (zsil_wx_handle((ucontext_t *)context)) return;
+    ucontext_t *uc = (ucontext_t *)context;
+    if (zsil_wx_handle(&uc->uc_mcontext->__ss, &uc->uc_mcontext->__ns, uc->uc_mcontext->__es.__far)) return;
     struct sigaction *chained = sig == SIGBUS ? &gChainedBus : &gChainedSegv;
     if (chained->sa_flags & SA_SIGINFO) {
         chained->sa_sigaction(sig, info, context);
@@ -234,7 +313,7 @@ int sigaction(int sig, const struct sigaction *act, struct sigaction *old) {
 }
 
 static int zsil_wx_install_handlers(void) {
-    if (gFaultHandlersInstalled) return 1;
+    if (gFaultHandlersInstalled) return zsil_wx_claim_exceptions();
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
     sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_NODEFER;
@@ -243,7 +322,7 @@ static int zsil_wx_install_handlers(void) {
     if (sigaction(SIGBUS, &sa, &gChainedBus) != 0) return 0;
     if (sigaction(SIGSEGV, &sa, &gChainedSegv) != 0) return 0;
     gFaultHandlersInstalled = 1;
-    return 1;
+    return zsil_wx_claim_exceptions();
 }
 
 static void zsil_init_mmap_hook(void) {
@@ -286,7 +365,8 @@ void *mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offset)
     if (arenaSize == 0) arenaSize = ZSIL_JIT_PAGE_SIZE;
     void *arena = zsil_debugger_alloc(arenaSize);
     munmap(result, length);
-    if (arena && zsil_page_is_executable(arena) && zsil_wx_register(arena, arenaSize)) {
+    if (arena && zsil_page_is_executable(arena) && zsil_wx_register(arena, arenaSize) &&
+        zsil_wx_install_handlers()) {
         gBlessedRegions++;
         if (gBlessedRegions <= 20 || (gBlessedRegions % 100) == 0) {
             jit_log(1, "JIT arena %p (%zu bytes) mapped with a writable alias", arena, arenaSize);

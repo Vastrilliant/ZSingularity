@@ -43,7 +43,6 @@ static NSMutableArray<void (^)(BOOL)> *gManagedRuntimeWaiters;
 static NSString *gLastJitMessage;
 static BOOL gJitCheckStarted;
 static BOOL gJitPromptDismissed;
-static int gJitTracedPolls;
 static NSMutableArray<dispatch_block_t> *gJitWaiters;
 static UIAlertController *gJitPrompt;
 
@@ -155,32 +154,37 @@ static NSString *LMMD5HexOfFile(NSString *path) {
 }
 
 + (void)startJitCheck {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (gJitCheckStarted) return;
-        gJitCheckStarted = YES;
-        [self installJitLoggers];
+    if (gJitCheckStarted) return;
+    gJitCheckStarted = YES;
+    [self installJitLoggers];
+    if (zsil_jit_acquire()) {
+        [self finishJitCheck];
+        return;
+    }
+    [self recordJitFailure];
+    [self scheduleJitPoll];
+}
+
++ (void)scheduleJitPoll {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
         [self pollJit];
     });
 }
 
 + (void)pollJit {
-    BOOL debugged = zsil_jit_is_debugged() != 0;
-    BOOL traced = debugged && zsil_jit_is_traced() != 0;
-    gJitTracedPolls = traced ? gJitTracedPolls + 1 : 0;
-    BOOL settling = gJitTracedPolls == 1;
-    if (debugged && !settling && zsil_jit_acquire()) {
+    if (zsil_jit_acquire()) {
         [self finishJitCheck];
         return;
     }
-    if (!settling) {
-        NSString *reason = debugged ? [NSString stringWithUTF8String:zsil_jit_last_error()] : @"";
-        if (reason.length > 0 && ![reason isEqualToString:gLastJitMessage]) ZLog(@"[LetheInterp] JIT not acquired: %@", reason);
-        gLastJitMessage = reason;
-        if (!gJitPromptDismissed && !gJitPrompt.viewIfLoaded.window) [self presentJitPrompt];
-    }
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-        [self pollJit];
-    });
+    [self recordJitFailure];
+    if (!gJitPromptDismissed && !gJitPrompt.viewIfLoaded.window) [self presentJitPrompt];
+    [self scheduleJitPoll];
+}
+
++ (void)recordJitFailure {
+    NSString *reason = [NSString stringWithUTF8String:zsil_jit_last_error()];
+    if (![reason isEqualToString:gLastJitMessage]) ZLog(@"[LetheInterp] JIT not acquired: %@", reason);
+    gLastJitMessage = reason;
 }
 
 + (void)finishJitCheck {
@@ -218,6 +222,9 @@ static NSString *LMMD5HexOfFile(NSString *path) {
     }
     if (!presenter) return;
     NSString *message = @"Lethe is paused until JIT is enabled. Use StikDebug or any other JIT activation tool; Lethe continues on its own once JIT is detected.\n\nOn iOS 26 TXM devices, use StikDebug's universal.js script and keep StikDebug running.";
+    if (zsil_jit_is_debugged() && !zsil_jit_is_traced()) {
+        message = @"JIT is enabled, but no script is running, so this device cannot use it. In StikDebug, assign universal.js to this app and enable JIT again, or tap Open StikDebug.";
+    }
     if (getenv("LC_HOME_PATH")) {
         message = [message stringByAppendingString:@"\n\nIn LiveContainer, turn on \u201cUse LiveContainer's Bundle ID\u201d before using Open StikDebug."];
     }
