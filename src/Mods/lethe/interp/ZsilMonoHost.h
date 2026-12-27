@@ -31,6 +31,8 @@ void zsil_mono_set_logger(ZsilMonoLogFn fn);
 void zsil_mono_log_message(const char *message);
 int zsil_mono_start(const char *assembliesDir);
 int zsil_mono_is_started(void);
+void *zsil_mono_attach_thread(void);
+void zsil_mono_detach_thread(void *thread);
 const char *zsil_mono_version(void);
 const char *zsil_mono_last_error(void);
 void *zsil_mono_load_assembly(const char *path);

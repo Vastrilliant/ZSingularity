@@ -162,6 +162,17 @@ static NSString *LMMD5HexOfFile(NSString *path) {
     return LMMD5HexOfData(data);
 }
 
+static void LMRunOnAttachedThread(dispatch_block_t work) {
+    void *(*domainGet)(void) = (void *(*)(void))dlsym(RTLD_DEFAULT, "il2cpp_domain_get");
+    void *(*attach)(void *) = (void *(*)(void *))dlsym(RTLD_DEFAULT, "il2cpp_thread_attach");
+    void (*detach)(void *) = (void (*)(void *))dlsym(RTLD_DEFAULT, "il2cpp_thread_detach");
+    void *il2cppThread = domainGet && attach && detach ? attach(domainGet()) : NULL;
+    void *monoThread = zsil_mono_attach_thread();
+    if (monoThread) work();
+    zsil_mono_detach_thread(monoThread);
+    if (il2cppThread) detach(il2cppThread);
+}
+
 @implementation LetheInterpLoader
 
 + (BOOL)dllModsEnabled {
@@ -636,7 +647,11 @@ static NSString *LMMD5HexOfFile(NSString *path) {
     dispatch_async(dispatch_get_main_queue(), ^{
         BOOL mono = [self startMonoIfAvailable];
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-            if (mono) [self runManagedBootstrap];
+            if (mono) {
+                LMRunOnAttachedThread(^{
+                    [self runManagedBootstrap];
+                });
+            }
             dispatch_async(dispatch_get_main_queue(), ^{
                 BOOL ready = [self loadStaticDlls];
                 gManagedRuntimePreparing = NO;

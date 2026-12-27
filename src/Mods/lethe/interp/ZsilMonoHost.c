@@ -9,6 +9,7 @@
 #include <mono/metadata/loader.h>
 #include <mono/metadata/metadata.h>
 #include <mono/metadata/object.h>
+#include <mono/metadata/threads.h>
 #include <mono/metadata/tokentype.h>
 #include <mono/utils/mono-dl-fallback.h>
 #include <mono/utils/mono-publib.h>
@@ -106,6 +107,15 @@ int zsil_mono_start(const char *assembliesDir) {
     gStarted = 1;
     mono_log(1, "Mono runtime started: %s (assemblies: %s)", gVersion[0] ? gVersion : "unknown", assembliesDir);
     return ZSIL_MONO_OK;
+}
+
+void *zsil_mono_attach_thread(void) {
+    if (!gStarted || !gDomain) return NULL;
+    return mono_thread_attach(gDomain);
+}
+
+void zsil_mono_detach_thread(void *thread) {
+    if (thread) mono_thread_detach((MonoThread *)thread);
 }
 
 void zsil_mono_shutdown(void) {
