@@ -139,7 +139,6 @@ static void *zsil_debugger_alloc(size_t length) {
     size_t request = (length + ZSIL_JIT_PAGE_SIZE - 1) & ~(size_t)(ZSIL_JIT_PAGE_SIZE - 1);
     if (request == 0) request = ZSIL_JIT_PAGE_SIZE;
     for (int attempt = 0; attempt < 3; attempt++) {
-        if (tInMmapHook) return NULL;
         void *addr = zsil_jit_prepare_region(NULL, request);
         if (zsil_address_looks_usable(addr)) return addr;
         usleep(50 * 1000);
@@ -191,7 +190,8 @@ void *mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offset)
     if (blessed) {
         gBlessedRegions++;
         if (gBlessedRegions <= 20 || (gBlessedRegions % 100) == 0) {
-            jit_log(1, "blessed self-mapped executable page %p (%zu bytes)", result, length);
+            zsil_page_protection(result, &arenaProt, &arenaMax);
+            jit_log(1, "blessed self-mapped page %p (%zu bytes) prot=%d max=%d", result, length, arenaProt, arenaMax);
         }
     } else {
         jit_log(2, "could not bless executable mmap at %p (%zu bytes)", result, length);
