@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using HarmonyLib;
 
@@ -47,13 +48,34 @@ namespace ZsilBootstrap
                 string path = Marshal.PtrToStringUTF8(_dyld_get_image_name(i));
                 if (path == null || !path.EndsWith("/UnityFramework", StringComparison.Ordinal)) continue;
                 IntPtr header = _dyld_get_image_header(i);
-                const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
-                var module = (ProcessModule)Activator.CreateInstance(typeof(ProcessModule), flags, null, new object[] { path, "UnityFramework" }, null);
-                typeof(ProcessModule).GetProperty(nameof(ProcessModule.BaseAddress)).SetValue(module, header);
-                typeof(ProcessModule).GetProperty(nameof(ProcessModule.ModuleMemorySize)).SetValue(module, TextSize(header));
+                var module = (ProcessModule)RuntimeHelpers.GetUninitializedObject(typeof(ProcessModule));
+                Set(module, nameof(ProcessModule.FileName), path);
+                Set(module, nameof(ProcessModule.ModuleName), "UnityFramework");
+                Set(module, nameof(ProcessModule.BaseAddress), header);
+                Set(module, nameof(ProcessModule.ModuleMemorySize), TextSize(header));
                 return module;
             }
             throw new InvalidOperationException("UnityFramework is not loaded");
+        }
+
+        private static void Set(ProcessModule module, string name, object value)
+        {
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            Type type = typeof(ProcessModule);
+            PropertyInfo property = type.GetProperty(name, flags);
+            if (property != null && property.CanWrite)
+            {
+                property.SetValue(module, value);
+                return;
+            }
+            FieldInfo field = type.GetField("<" + name + ">k__BackingField", flags) ??
+                              type.GetField("_" + char.ToLowerInvariant(name[0]) + name.Substring(1), flags);
+            if (field == null)
+            {
+                throw new MissingFieldException("ProcessModule." + name + " has no setter; fields: " +
+                                                string.Join(", ", type.GetFields(flags).Select(f => f.Name)));
+            }
+            field.SetValue(module, value);
         }
 
         private static int TextSize(IntPtr header)
