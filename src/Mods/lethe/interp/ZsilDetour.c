@@ -8,7 +8,9 @@
 #include <string.h>
 
 #if defined(__APPLE__) && defined(__aarch64__)
+#include <dlfcn.h>
 #include <libkern/OSCacheControl.h>
+#include <mach-o/loader.h>
 #include <mach/mach.h>
 #include <mach/vm_region.h>
 #include <pthread.h>
@@ -66,6 +68,252 @@ int zsil_detour_count(void) {
     return n;
 }
 
+static uint32_t a64_word(uintptr_t address) {
+    uint32_t word;
+    memcpy(&word, (const void *)address, 4);
+    return word;
+}
+
+static int a64_is_b(uint32_t w) { return (w & 0xFC000000u) == 0x14000000u; }
+static int a64_is_bl(uint32_t w) { return (w & 0xFC000000u) == 0x94000000u; }
+
+static int64_t a64_signed(uint64_t value, int bits) {
+    uint64_t sign = 1ULL << (bits - 1);
+    value &= (1ULL << bits) - 1;
+    return (int64_t)(value ^ sign) - (int64_t)sign;
+}
+
+static uintptr_t a64_branch_target(uintptr_t at) {
+    return at + (uintptr_t)(a64_signed(a64_word(at), 26) * 4);
+}
+
+static size_t a64_literal(uint32_t *out, size_t n, uint32_t reg, uint64_t value) {
+    out[n++] = 0x58000040u | reg;
+    out[n++] = 0x14000003u;
+    out[n++] = (uint32_t)value;
+    out[n++] = (uint32_t)(value >> 32);
+    return n;
+}
+
+static size_t a64_conditional(uint32_t *out, size_t n, uint32_t retargeted, uint64_t destination) {
+    out[n++] = retargeted;
+    out[n++] = 0x14000006u;
+    n = a64_literal(out, n, 17, destination);
+    out[n++] = 0xD61F0220u;
+    return n;
+}
+
+static size_t a64_relocate(const uint32_t *in, int count, uint64_t from, uint32_t *out) {
+    size_t n = 0;
+    for (int i = 0; i < count; i++) {
+        uint32_t w = in[i];
+        uint64_t pc = from + (uint64_t)i * 4;
+        uint64_t destination = 0;
+        int isBranch = 0;
+        if (a64_is_b(w) || a64_is_bl(w)) {
+            destination = pc + (uint64_t)(a64_signed(w, 26) * 4);
+            isBranch = 1;
+        } else if ((w & 0xFF000010u) == 0x54000000u || (w & 0x7E000000u) == 0x34000000u) {
+            destination = pc + (uint64_t)(a64_signed(w >> 5, 19) * 4);
+            isBranch = 1;
+        } else if ((w & 0x7E000000u) == 0x36000000u) {
+            destination = pc + (uint64_t)(a64_signed(w >> 5, 14) * 4);
+            isBranch = 1;
+        }
+        if (isBranch && destination >= from && destination < from + (uint64_t)count * 4) return 0;
+
+        if (a64_is_b(w) || a64_is_bl(w)) {
+            n = a64_literal(out, n, 17, destination);
+            out[n++] = a64_is_bl(w) ? 0xD63F0220u : 0xD61F0220u;
+        } else if ((w & 0xFF000010u) == 0x54000000u || (w & 0x7E000000u) == 0x34000000u) {
+            n = a64_conditional(out, n, (w & 0xFF00001Fu) | (2u << 5), destination);
+        } else if ((w & 0x7E000000u) == 0x36000000u) {
+            n = a64_conditional(out, n, (w & 0xFFF8001Fu) | (2u << 5), destination);
+        } else if ((w & 0x1F000000u) == 0x10000000u) {
+            int64_t imm = a64_signed((((w >> 5) & 0x7FFFFu) << 2) | ((w >> 29) & 3u), 21);
+            uint64_t value = (w >> 31) ? (pc & ~0xFFFULL) + (uint64_t)(imm * 4096) : pc + (uint64_t)imm;
+            if ((w & 31u) != 31u) n = a64_literal(out, n, w & 31u, value);
+        } else if ((w & 0x3B000000u) == 0x18000000u) {
+            static const uint32_t general[3] = { 0xB9400220u, 0xF9400220u, 0xB9800220u };
+            static const uint32_t vector[3] = { 0xBD400220u, 0xFD400220u, 0x3DC00220u };
+            uint32_t opc = w >> 30;
+            int isVector = (w >> 26) & 1;
+            if (opc == 3) {
+                if (isVector) return 0;
+                continue;
+            }
+            n = a64_literal(out, n, 17, pc + (uint64_t)(a64_signed(w >> 5, 19) * 4));
+            out[n++] = (isVector ? vector[opc] : general[opc]) | (w & 31u);
+        } else {
+            out[n++] = w;
+        }
+    }
+    uint64_t resume = from + (uint64_t)count * 4;
+    out[n++] = 0x58000051u;
+    out[n++] = 0xD61F0220u;
+    out[n++] = (uint32_t)resume;
+    out[n++] = (uint32_t)(resume >> 32);
+    return n;
+}
+
+typedef struct {
+    const uintptr_t *starts;
+    size_t count;
+} ZsilFunctions;
+
+static size_t fn_index(const ZsilFunctions *functions, uintptr_t address) {
+    size_t low = 0, high = functions->count;
+    while (low < high) {
+        size_t middle = low + (high - low) / 2;
+        if (functions->starts[middle] <= address) low = middle + 1;
+        else high = middle;
+    }
+    return low;
+}
+
+static size_t fn_size(const ZsilFunctions *functions, uintptr_t address) {
+    size_t i = fn_index(functions, address);
+    if (i == 0 || i >= functions->count || functions->starts[i - 1] != address) return 0;
+    return functions->starts[i] - address;
+}
+
+static uintptr_t fn_follow(const ZsilFunctions *functions, uintptr_t address) {
+    for (int hop = 0; hop < 8 && address; hop++) {
+        size_t size = fn_size(functions, address);
+        if (size == 0 || size > 8 || !a64_is_b(a64_word(address + size - 4))) break;
+        address = a64_branch_target(address + size - 4);
+    }
+    return address;
+}
+
+static uintptr_t fn_first_call(const ZsilFunctions *functions, uintptr_t address) {
+    size_t size = address ? fn_size(functions, address) : 0;
+    for (size_t offset = 0; offset < size; offset += 4) {
+        if (a64_is_bl(a64_word(address + offset))) return fn_follow(functions, a64_branch_target(address + offset));
+    }
+    return 0;
+}
+
+static uintptr_t fn_tail_call(const ZsilFunctions *functions, uintptr_t address) {
+    size_t size = address ? fn_size(functions, address) : 0;
+    uintptr_t found = 0;
+    for (size_t offset = 0; offset < size; offset += 4) {
+        if (!a64_is_b(a64_word(address + offset))) continue;
+        uintptr_t target = a64_branch_target(address + offset);
+        if (target >= address && target < address + size) continue;
+        if (found && found != target) return 0;
+        found = target;
+    }
+    return found ? fn_follow(functions, found) : 0;
+}
+
+static uintptr_t fn_call_with_stack_x1(const ZsilFunctions *functions, uintptr_t address) {
+    size_t size = address ? fn_size(functions, address) : 0;
+    for (size_t offset = 0; offset < size; offset += 4) {
+        if (!a64_is_bl(a64_word(address + offset))) continue;
+        for (size_t back = 4; back <= 12 && back <= offset; back += 4) {
+            if ((a64_word(address + offset - back) & 0xFFC003FFu) == 0x910003E1u) {
+                return fn_follow(functions, a64_branch_target(address + offset));
+            }
+        }
+    }
+    return 0;
+}
+
+typedef uintptr_t (*ZsilExportLookup)(const char *name);
+
+static uintptr_t il2cpp_locate(const ZsilFunctions *functions, ZsilExportLookup lookup, const char *name) {
+    uintptr_t result = 0;
+    if (strcmp(name, "Class_FromName") == 0) {
+        result = fn_follow(functions, lookup("il2cpp_class_from_name"));
+    } else if (strcmp(name, "Class_FromIl2CppType") == 0) {
+        result = fn_follow(functions, lookup("il2cpp_class_from_il2cpp_type"));
+    } else if (strcmp(name, "Class_Init") == 0) {
+        result = fn_first_call(functions, fn_follow(functions, lookup("il2cpp_array_new_specific")));
+    } else if (strcmp(name, "GenericMethod_GetMethod") == 0) {
+        uintptr_t virtualMethod = fn_follow(functions, lookup("il2cpp_object_get_virtual_method"));
+        result = fn_first_call(functions, fn_tail_call(functions, virtualMethod));
+    } else if (strcmp(name, "MetadataCache_GetTypeInfoFromTypeDefinitionIndex") == 0) {
+        uintptr_t imageClass = fn_follow(functions, lookup("il2cpp_image_get_class"));
+        result = fn_tail_call(functions, fn_tail_call(functions, imageClass));
+    } else if (strcmp(name, "Class_GetFieldDefaultValue") == 0) {
+        uintptr_t staticGet = fn_follow(functions, lookup("il2cpp_field_static_get_value"));
+        result = fn_call_with_stack_x1(functions, staticGet);
+    }
+    return result && fn_size(functions, result) >= ZSIL_DETOUR_MAX_OVERWRITE * 4 ? result : 0;
+}
+
+#if defined(__APPLE__) && defined(__aarch64__)
+
+static uintptr_t il2cpp_export(const char *name) {
+    return (uintptr_t)dlsym(RTLD_DEFAULT, name);
+}
+
+static int il2cpp_load_functions(ZsilFunctions *functions) {
+    uintptr_t anchor = il2cpp_export("il2cpp_class_from_name");
+    Dl_info info;
+    if (!anchor || !dladdr((void *)anchor, &info) || !info.dli_fbase) return 0;
+    const struct mach_header_64 *header = (const struct mach_header_64 *)info.dli_fbase;
+    const struct segment_command_64 *text = NULL, *linkedit = NULL;
+    const struct linkedit_data_command *starts = NULL;
+    const uint8_t *cursor = (const uint8_t *)(header + 1);
+    for (uint32_t i = 0; i < header->ncmds; i++) {
+        const struct load_command *command = (const struct load_command *)cursor;
+        if (command->cmd == LC_SEGMENT_64) {
+            const struct segment_command_64 *segment = (const struct segment_command_64 *)cursor;
+            if (strcmp(segment->segname, SEG_TEXT) == 0) text = segment;
+            if (strcmp(segment->segname, SEG_LINKEDIT) == 0) linkedit = segment;
+        } else if (command->cmd == LC_FUNCTION_STARTS) {
+            starts = (const struct linkedit_data_command *)cursor;
+        }
+        cursor += command->cmdsize;
+    }
+    if (!text || !linkedit || !starts) return 0;
+    uintptr_t slide = (uintptr_t)header - (uintptr_t)text->vmaddr;
+    const uint8_t *data = (const uint8_t *)(slide + linkedit->vmaddr - linkedit->fileoff + starts->dataoff);
+    uintptr_t *list = (uintptr_t *)malloc(sizeof(uintptr_t) * starts->datasize);
+    if (!list) return 0;
+    size_t count = 0;
+    uintptr_t address = (uintptr_t)header;
+    for (uint32_t i = 0; i < starts->datasize;) {
+        uint64_t delta = 0;
+        int shift = 0;
+        uint8_t byte;
+        do {
+            byte = data[i++];
+            delta |= (uint64_t)(byte & 0x7F) << shift;
+            shift += 7;
+        } while ((byte & 0x80) && i < starts->datasize);
+        if (!delta) break;
+        address += (uintptr_t)delta;
+        list[count++] = address;
+    }
+    functions->starts = list;
+    functions->count = count;
+    return count != 0;
+}
+
+#endif
+
+__attribute__((visibility("default"), used)) void *zsil_il2cpp_locate(const char *name) {
+#if defined(__APPLE__) && defined(__aarch64__)
+    static ZsilFunctions functions;
+    void *result = NULL;
+    if (!name) return NULL;
+    DETOUR_LOCK();
+    if (functions.count || il2cpp_load_functions(&functions)) {
+        result = (void *)il2cpp_locate(&functions, il2cpp_export, name);
+    }
+    DETOUR_UNLOCK();
+    detour_log(result ? 1 : 2, "located %s at %p", name, result);
+    return result;
+#else
+    (void)name;
+    (void)il2cpp_locate;
+    return NULL;
+#endif
+}
+
 #if defined(__APPLE__) && defined(__aarch64__)
 
 static uint8_t *detour_alloc_near(void *target, size_t size) {
@@ -108,6 +356,7 @@ static uint8_t *detour_alloc_near(void *target, size_t size) {
 }
 
 static int detour_patch_code(void *addr, const void *bytes, size_t length) {
+    if (zsil_jit_uses_pool()) return zsil_jit_write_code(addr, bytes, length);
     size_t pageSize = (size_t)vm_page_size;
     if (pageSize == 0) pageSize = 0x4000;
     vm_address_t page = (vm_address_t)(uintptr_t)addr & ~(vm_address_t)(pageSize - 1);
@@ -130,11 +379,59 @@ static int detour_patch_code(void *addr, const void *bytes, size_t length) {
     return 1;
 }
 
-static int detour_prepare_locked(void *target, void *replacement, void **outTrampoline) {
-    if (zsil_jit_uses_pool()) {
-        detour_log(2, "refusing to patch signed code at %p while JIT runs from the debugger pool", target);
+#define ZSIL_DETOUR_SLOT 256
+
+static uint8_t *gSlotPage;
+static uint8_t *gSlotWritable;
+static size_t gSlotUsed = 0x4000;
+
+static int detour_prepare_pool(void *target, void *replacement, void **outTrampoline) {
+    uint32_t entry[ZSIL_DETOUR_MAX_OVERWRITE];
+    memcpy(entry, target, sizeof(entry));
+    for (int i = 0; i < ZSIL_DETOUR_MAX_OVERWRITE - 1; i++) {
+        if (a64_is_b(entry[i]) || (entry[i] & 0xFFFFFC1Fu) == 0xD61F0000u || (entry[i] & 0xFFFFFC1Fu) == 0xD65F0000u) {
+            detour_log(2, "function at %p is too short to hook", target);
+            return 0;
+        }
+    }
+    uint32_t code[ZSIL_DETOUR_SLOT / 4];
+    size_t words = a64_relocate(entry, ZSIL_DETOUR_MAX_OVERWRITE, (uint64_t)(uintptr_t)target, code);
+    if (!words) {
+        detour_log(2, "could not relocate entry instructions at %p", target);
         return 0;
     }
+    if (gSlotUsed + ZSIL_DETOUR_SLOT > 0x4000) {
+        void *writable = NULL;
+        uint8_t *page = (uint8_t *)zsil_jit_code_page(&writable);
+        if (!page) {
+            detour_log(2, "no pool page left for trampolines");
+            return 0;
+        }
+        gSlotPage = page;
+        gSlotWritable = (uint8_t *)writable;
+        gSlotUsed = 0;
+    }
+    ZsilDetourRecord *rec = (ZsilDetourRecord *)calloc(1, sizeof(ZsilDetourRecord));
+    if (!rec) return 0;
+    uint8_t *trampoline = gSlotPage + gSlotUsed;
+    memcpy(gSlotWritable + gSlotUsed, code, words * 4);
+    sys_icache_invalidate(trampoline, words * 4);
+    gSlotUsed += ZSIL_DETOUR_SLOT;
+
+    rec->target = target;
+    rec->replacement = replacement;
+    rec->overwriteCount = ZSIL_DETOUR_MAX_OVERWRITE;
+    rec->trampoline = trampoline;
+    memcpy(rec->original, entry, sizeof(entry));
+    rec->next = gRecords;
+    gRecords = rec;
+    *outTrampoline = trampoline;
+    detour_log(1, "prepared pool detour %p -> %p (trampoline %p)", target, replacement, (void *)trampoline);
+    return 1;
+}
+
+static int detour_prepare_locked(void *target, void *replacement, void **outTrampoline) {
+    if (zsil_jit_uses_pool()) return detour_prepare_pool(target, replacement, outTrampoline);
     size_t pageSize = (size_t)vm_page_size;
     if (pageSize == 0) pageSize = 0x4000;
     uint8_t *page = detour_alloc_near(target, pageSize);
@@ -188,6 +485,14 @@ static int detour_prepare_locked(void *target, void *replacement, void **outTram
 
 static int detour_apply_locked(ZsilDetourRecord *rec) {
     if (rec->applied) return 1;
+    if (zsil_jit_uses_pool()) {
+        uint64_t replacement = (uint64_t)(uintptr_t)rec->replacement;
+        uint32_t jump[4] = { 0x58000051u, 0xD61F0220u, (uint32_t)replacement, (uint32_t)(replacement >> 32) };
+        if (!detour_patch_code(rec->target, jump, sizeof(jump))) return 0;
+        rec->applied = 1;
+        detour_log(1, "applied pool detour %p -> %p", rec->target, rec->replacement);
+        return 1;
+    }
     int64_t delta = (int64_t)(uintptr_t)rec->page - (int64_t)(uintptr_t)rec->target;
     if (delta < -(128LL << 20) || delta >= (128LL << 20) || (delta & 3)) {
         detour_log(2, "detour page %p is out of branch range of %p", rec->page, rec->target);

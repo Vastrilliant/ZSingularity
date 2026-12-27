@@ -18,6 +18,7 @@
     <Compile Include="Bootstrap.cs" />
     <Compile Include="DetourProvider.cs" />
     <Compile Include="ModuleShim.cs" />
+    <Compile Include="LocatorShim.cs" />
   </ItemGroup>
 
   <ItemGroup>

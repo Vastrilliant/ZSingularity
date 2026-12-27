@@ -473,6 +473,108 @@ int zsil_jit_owns_range(const void *address, size_t length) {
 #endif
 }
 
+#if defined(__APPLE__)
+#define ZSIL_SHADOW_MAX 512
+
+typedef struct {
+    uintptr_t page;
+    uint8_t *writable;
+} ZsilShadow;
+
+static ZsilShadow gShadows[ZSIL_SHADOW_MAX];
+static unsigned gShadowCount;
+static pthread_mutex_t gShadowLock = PTHREAD_MUTEX_INITIALIZER;
+
+static uint8_t *zsil_shadow_page(uintptr_t page) {
+    for (unsigned i = 0; i < gShadowCount; i++) {
+        if (gShadows[i].page == page) return gShadows[i].writable;
+    }
+    if (gShadowCount >= ZSIL_SHADOW_MAX) {
+        jit_log(2, "shadow page table is full");
+        return NULL;
+    }
+    void *writable = NULL;
+    uint8_t *copy = (uint8_t *)zsil_jit_code_page(&writable);
+    if (!copy) {
+        jit_log(2, "no pool page left to shadow %p", (void *)page);
+        return NULL;
+    }
+    memcpy(writable, (const void *)page, ZSIL_JIT_PAGE_SIZE);
+    sys_icache_invalidate(copy, ZSIL_JIT_PAGE_SIZE);
+
+    vm_address_t backup = 0;
+    vm_prot_t current = 0, maximum = 0;
+    kern_return_t kr = vm_remap(mach_task_self(), &backup, ZSIL_JIT_PAGE_SIZE, 0, VM_FLAGS_ANYWHERE, mach_task_self(),
+                                (vm_address_t)page, FALSE, &current, &maximum, VM_INHERIT_NONE);
+    if (kr != KERN_SUCCESS) {
+        jit_log(2, "could not back up code page %p: %d", (void *)page, kr);
+        return NULL;
+    }
+    vm_address_t destination = (vm_address_t)page;
+    jit_log(1, "shadowing code page %p with pool page %p", (void *)page, copy);
+    kr = vm_remap(mach_task_self(), &destination, ZSIL_JIT_PAGE_SIZE, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE,
+                  mach_task_self(), (vm_address_t)(uintptr_t)copy, FALSE, &current, &maximum, VM_INHERIT_NONE);
+    if (kr != KERN_SUCCESS || !(current & VM_PROT_EXECUTE)) {
+        jit_log(2, "could not shadow code page %p: kr=%d protection=%d", (void *)page, kr, current);
+        if (kr == KERN_SUCCESS) {
+            destination = (vm_address_t)page;
+            vm_remap(mach_task_self(), &destination, ZSIL_JIT_PAGE_SIZE, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE,
+                     mach_task_self(), backup, FALSE, &current, &maximum, VM_INHERIT_NONE);
+        }
+        vm_deallocate(mach_task_self(), backup, ZSIL_JIT_PAGE_SIZE);
+        return NULL;
+    }
+    vm_deallocate(mach_task_self(), backup, ZSIL_JIT_PAGE_SIZE);
+    gShadows[gShadowCount].page = page;
+    gShadows[gShadowCount].writable = (uint8_t *)writable;
+    gShadowCount++;
+    return (uint8_t *)writable;
+}
+#endif
+
+void *zsil_jit_code_page(void **writable) {
+#if defined(__APPLE__)
+    void *page = gPool ? zsil_pool_alloc(ZSIL_JIT_PAGE_SIZE) : NULL;
+    if (!page) return NULL;
+    *writable = zsil_wx_alias((uint64_t)(uintptr_t)page, ZSIL_JIT_PAGE_SIZE);
+    return *writable ? page : NULL;
+#else
+    (void)writable;
+    return NULL;
+#endif
+}
+
+int zsil_jit_write_code(void *target, const void *bytes, size_t length) {
+#if defined(__APPLE__)
+    uintptr_t address = (uintptr_t)target;
+    const uint8_t *source = (const uint8_t *)bytes;
+    size_t done = 0;
+    int ok = 1;
+    pthread_mutex_lock(&gShadowLock);
+    while (ok && done < length) {
+        uintptr_t page = (address + done) & ~(uintptr_t)(ZSIL_JIT_PAGE_SIZE - 1);
+        size_t offset = address + done - page;
+        size_t chunk = ZSIL_JIT_PAGE_SIZE - offset;
+        if (chunk > length - done) chunk = length - done;
+        uint8_t *writable = zsil_shadow_page(page);
+        if (writable) {
+            memcpy(writable + offset, source + done, chunk);
+            sys_icache_invalidate((void *)(address + done), chunk);
+            done += chunk;
+        } else {
+            ok = 0;
+        }
+    }
+    pthread_mutex_unlock(&gShadowLock);
+    return ok;
+#else
+    (void)target;
+    (void)bytes;
+    (void)length;
+    return 0;
+#endif
+}
+
 int zsil_jit_uses_pool(void) {
 #if defined(__APPLE__)
     return gPool != 0;
