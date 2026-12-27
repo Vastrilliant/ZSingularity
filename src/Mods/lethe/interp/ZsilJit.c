@@ -364,16 +364,6 @@ static void *zsil_brk_prepare(void *addr, size_t len) {
         : "x16", "memory");
     return x0;
 }
-
-__attribute__((noinline))
-static void zsil_brk_detach(void) {
-    __asm__ volatile(
-        "mov x16, #0\n"
-        "brk #0xf00d\n"
-        :
-        :
-        : "x16", "memory");
-}
 #endif
 
 void *zsil_jit_prepare_region(void *addr, size_t len) {
@@ -384,12 +374,6 @@ void *zsil_jit_prepare_region(void *addr, size_t len) {
     (void)addr;
     (void)len;
     return NULL;
-#endif
-}
-
-void zsil_jit_detach(void) {
-#if defined(__APPLE__) && defined(__aarch64__)
-    zsil_brk_detach();
 #endif
 }
 
@@ -410,11 +394,11 @@ static int zsil_probe_write_through(void *rx) {
 int zsil_jit_acquire(void) {
     if (gAcquired) return 1;
     gError[0] = 0;
-    zsil_jit_install_trap_handler();
     if (!zsil_jit_is_debugged()) {
         jit_set_error("JIT is not enabled: CS_DEBUGGED is not set (no debugger attached)");
         return 0;
     }
+    zsil_jit_install_trap_handler();
 #if defined(__APPLE__)
     zsil_init_mmap_hook();
     void *page = mmap(NULL, ZSIL_JIT_PAGE_SIZE, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -430,6 +414,10 @@ int zsil_jit_acquire(void) {
             return 1;
         }
         munmap(page, ZSIL_JIT_PAGE_SIZE);
+    }
+    if (!zsil_jit_is_traced()) {
+        jit_set_error("JIT is not usable: no executable mapping and no debugger is attached to provide one");
+        return 0;
     }
     void *allocated = zsil_debugger_alloc(ZSIL_JIT_PAGE_SIZE);
     int aprot = 0, amax = 0;

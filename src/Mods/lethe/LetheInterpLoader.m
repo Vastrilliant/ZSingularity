@@ -6,11 +6,12 @@
 #import "ZsilDetour.h"
 #import "ZsilJit.h"
 #import "ZsilMonoHost.h"
-#import "jit/ZSJitHelper.h"
 #import "zsil_hook.h"
 #import "zsil_internal.h"
 #import "ZTweakLog.h"
+#import "UIInternal.h"
 
+#import <UIKit/UIKit.h>
 #import <CommonCrypto/CommonDigest.h>
 #import <dlfcn.h>
 #import <mach-o/dyld.h>
@@ -24,12 +25,9 @@
 static NSString * const kDllFolder = @"dlls";
 static NSString * const kDllModsEnabledKey = @"ZSDllModsEnabled";
 static NSString * const kMTCustomScriptsEnabledKey = @"ZSMTCustomScriptsEnabled";
-static NSString * const kAutoEnableJitKey = @"ZSJitAutoEnable";
 static NSString * const kMTCustomScriptsName = @"MTCustomScripts";
 static NSString * const kDllUpdateBase = @"https://api.lethelc.site/";
 static NSString * const kRuntimeFolder = @"LetheInterp/runtime";
-
-NSNotificationName const ZSJitDidChangeNotification = @"ZSJitDidChange";
 
 static ZsilVm *gVm;
 static NSMutableArray<NSValue *> *gAssemblies;
@@ -43,12 +41,11 @@ static void *gBootstrapAssembly;
 static BOOL gManagedRuntimePreparing;
 static NSMutableArray<void (^)(BOOL)> *gManagedRuntimeWaiters;
 static NSString *gLastJitMessage;
-static BOOL gHelperEnableInFlight;
-static volatile BOOL gHelperEnableFailed;
-static volatile BOOL gHelperEnableFinished;
-static NSString *gHelperEnableMessage;
-static BOOL gDebuggerWaitRunning;
-static NSMutableArray<void (^)(BOOL)> *gDebuggerWaiters;
+static BOOL gJitCheckStarted;
+static BOOL gJitPromptDismissed;
+static int gJitTracedPolls;
+static NSMutableArray<dispatch_block_t> *gJitWaiters;
+static UIAlertController *gJitPrompt;
 
 static NSString *LMStaticDir(void) {
     NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
@@ -149,16 +146,6 @@ static NSString *LMMD5HexOfFile(NSString *path) {
     return zsil_jit_is_acquired() != 0;
 }
 
-+ (BOOL)jitAutoEnable {
-    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
-    if ([defaults objectForKey:kAutoEnableJitKey] == nil) return YES;
-    return [defaults boolForKey:kAutoEnableJitKey];
-}
-
-+ (void)setJitAutoEnable:(BOOL)enabled {
-    [NSUserDefaults.standardUserDefaults setBool:enabled forKey:kAutoEnableJitKey];
-}
-
 + (void)installJitLoggers {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
@@ -167,192 +154,105 @@ static NSString *LMMD5HexOfFile(NSString *path) {
     });
 }
 
-+ (BOOL)acquireJit {
-    [self installJitLoggers];
-    if (zsil_jit_is_acquired()) return YES;
-    if (!zsil_jit_acquire()) {
-        ZLog(@"[LetheInterp] JIT not acquired: %s", zsil_jit_last_error());
-        return NO;
++ (void)startJitCheck {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (gJitCheckStarted) return;
+        gJitCheckStarted = YES;
+        [self installJitLoggers];
+        [self pollJit];
+    });
+}
+
++ (void)pollJit {
+    BOOL debugged = zsil_jit_is_debugged() != 0;
+    BOOL traced = debugged && zsil_jit_is_traced() != 0;
+    gJitTracedPolls = traced ? gJitTracedPolls + 1 : 0;
+    BOOL settling = gJitTracedPolls == 1;
+    if (debugged && !settling && zsil_jit_acquire()) {
+        [self finishJitCheck];
+        return;
     }
+    if (!settling) {
+        NSString *reason = debugged ? [NSString stringWithUTF8String:zsil_jit_last_error()] : @"";
+        if (reason.length > 0 && ![reason isEqualToString:gLastJitMessage]) ZLog(@"[LetheInterp] JIT not acquired: %@", reason);
+        gLastJitMessage = reason;
+        if (!gJitPromptDismissed && !gJitPrompt.viewIfLoaded.window) [self presentJitPrompt];
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        [self pollJit];
+    });
+}
+
++ (void)finishJitCheck {
     gLastJitMessage = nil;
     ZLog(@"[LetheInterp] JIT acquired");
-    [NSNotificationCenter.defaultCenter postNotificationName:ZSJitDidChangeNotification object:nil];
-    return YES;
+    [gJitPrompt.presentingViewController dismissViewControllerAnimated:YES completion:nil];
+    gJitPrompt = nil;
+    NSArray<dispatch_block_t> *waiters = [gJitWaiters copy];
+    gJitWaiters = nil;
+    for (dispatch_block_t waiter in waiters) waiter();
 }
 
-+ (void)finishDebuggerWait:(BOOL)acquired {
-    gDebuggerWaitRunning = NO;
-    NSArray<void (^)(BOOL)> *waiters = [gDebuggerWaiters copy];
-    [gDebuggerWaiters removeAllObjects];
-    for (void (^waiter)(BOOL) in waiters) waiter(acquired);
-}
-
-+ (void)waitForDebuggerAndAcquireWithCompletion:(void (^)(BOOL))completion {
-    if (!gDebuggerWaiters) gDebuggerWaiters = [NSMutableArray array];
-    [gDebuggerWaiters addObject:[completion copy]];
-    if (gDebuggerWaitRunning) return;
-    gDebuggerWaitRunning = YES;
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        NSTimeInterval deadline = [NSDate timeIntervalSinceReferenceDate] + 90.0;
-        BOOL acquired = NO;
-        BOOL helperFailed = NO;
-        BOOL sawAttached = NO;
-        NSDate *lastAttempt = nil;
-        NSTimeInterval lastLog = 0;
-        while ([NSDate timeIntervalSinceReferenceDate] < deadline) {
-            if (zsil_jit_is_acquired()) {
-                acquired = YES;
-                break;
-            }
-            if (gHelperEnableFailed) {
-                helperFailed = YES;
-                break;
-            }
-            if (gHelperEnableFinished) {
-                break;
-            }
-            BOOL debugged = zsil_jit_is_debugged() != 0;
-            BOOL traced = debugged && zsil_jit_is_traced() != 0;
-            if (traced) {
-                if (!sawAttached) {
-                    sawAttached = YES;
-                    ZLog(@"[LetheInterp] debugger attached (CS_DEBUGGED=1, P_TRACED=1)");
-                    usleep(500 * 1000);
-                    continue;
-                }
-                if (!lastAttempt || -[lastAttempt timeIntervalSinceNow] >= 1.0) {
-                    lastAttempt = [NSDate date];
-                    if (zsil_jit_acquire()) {
-                        acquired = YES;
-                        break;
-                    }
-                }
-            }
-            NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-            if (now - lastLog >= 5.0) {
-                lastLog = now;
-                ZLog(@"[LetheInterp] waiting for debugger (CS_DEBUGGED=%d P_TRACED=%d)", debugged ? 1 : 0, traced ? 1 : 0);
-            }
-            usleep(250 * 1000);
-        }
-        if (acquired) {
-            gLastJitMessage = nil;
-            ZLog(@"[LetheInterp] JIT acquired; keeping the debugger attached");
-            [NSNotificationCenter.defaultCenter postNotificationName:ZSJitDidChangeNotification object:nil];
-        } else {
-            NSString *reason = nil;
-            if (sawAttached) zsil_jit_detach();
-            if (helperFailed) reason = gHelperEnableMessage ?: @"JIT helper failed";
-            else if (gHelperEnableFinished) reason = [NSString stringWithFormat:@"JIT helper finished without acquiring JIT: %s", zsil_jit_last_error()];
-            else if (!zsil_jit_is_debugged()) reason = @"the debugger did not attach within 90 seconds";
-            else if (!zsil_jit_is_traced()) reason = @"CS_DEBUGGED is set but no debugger is attached";
-            else reason = [NSString stringWithFormat:@"%s", zsil_jit_last_error()];
-            gLastJitMessage = reason;
-            ZLog(@"[LetheInterp] JIT not acquired: %@", reason);
-        }
-        dispatch_async(dispatch_get_main_queue(), ^{
-            [self finishDebuggerWait:acquired];
-        });
-    });
-}
-
-+ (void)startHelperEnableAndWaitWithCompletion:(void (^)(BOOL))completion {
-    if (gHelperEnableInFlight) {
-        ZLog(@"[LetheInterp] JIT helper request is already in flight; waiting for the existing request");
-        [self waitForDebuggerAndAcquireWithCompletion:completion];
-        return;
-    }
-    gHelperEnableInFlight = YES;
-    gHelperEnableFailed = NO;
-    gHelperEnableFinished = NO;
-    gHelperEnableMessage = nil;
-    gLastJitMessage = @"waiting for the debugger to attach";
-    [NSNotificationCenter.defaultCenter postNotificationName:ZSJitPairingDidChangeNotification object:nil];
-    ZLog(@"[LetheInterp] asking the JIT helper to attach the debugger");
-    [ZSJitHelper enableJitWithCompletion:^(BOOL success, NSString *message) {
-        gHelperEnableInFlight = NO;
-        gHelperEnableFailed = !success;
-        gHelperEnableFinished = YES;
-        gHelperEnableMessage = [message copy];
-        if (success) ZLog(@"[LetheInterp] JIT helper request finished: %@", message ?: @"");
-        else ZLog(@"[LetheInterp] JIT helper failed: %@", message ?: @"unknown error");
-    }];
-    [self waitForDebuggerAndAcquireWithCompletion:completion];
-}
-
-+ (void)enableJitThroughHelperWithCompletion:(void (^)(BOOL))completion {
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        NSString *detail = nil;
-        ZSJitLoopbackStatus vpn = [ZSJitHelper loopbackVPNStatusWithDetail:&detail];
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (vpn == ZSJitLoopbackStatusMissing) {
-                NSString *message = [NSString stringWithFormat:@"LocalDevVPN is not connected or not routing %@ (%@). Connect LocalDevVPN and try again.", [ZSJitHelper deviceAddress], detail ?: @"unreachable"];
-                gLastJitMessage = message;
-                ZLog(@"[LetheInterp] %@", message);
-                [NSNotificationCenter.defaultCenter postNotificationName:ZSJitPairingDidChangeNotification object:nil];
-                completion(NO);
-                return;
-            }
-            if (vpn == ZSJitLoopbackStatusBlocked) {
-                ZLog(@"[LetheInterp] LocalDevVPN route is present but the TCP probe failed (%@); continuing to enable JIT through the helper", detail ?: @"unknown");
-            }
-            gLastJitMessage = nil;
-            [self startHelperEnableAndWaitWithCompletion:completion];
-        });
-    });
-}
-
-+ (void)acquireJitWithCompletion:(void (^)(BOOL))completion {
-    if (!completion) return;
-    [self installJitLoggers];
-    if (zsil_jit_is_acquired()) {
-        completion(YES);
-        return;
-    }
-    if (![ZSJitHelper helperAvailable]) {
-        ZLog(@"[LetheInterp] JIT helper extension is not installed");
-        completion([self acquireJit]);
-        return;
-    }
-    if ([ZSJitHelper hasPairing]) {
-        [self enableJitThroughHelperWithCompletion:completion];
-        return;
-    }
-    if (![ZSJitHelper pairingAvailable]) {
-        ZLog(@"[LetheInterp] JIT pairing is unavailable and no pairing data is stored");
-        completion([self acquireJit]);
-        return;
-    }
-    ZLog(@"[LetheInterp] JIT pairing requested");
-    [ZSJitHelper beginPairingWithCompletion:^(BOOL success, NSString *message) {
-        if (!success) {
-            ZLog(@"[LetheInterp] JIT pairing failed: %@", message ?: @"unknown error");
-            completion(NO);
++ (void)whenJitAcquired:(dispatch_block_t)block {
+    dispatch_block_t copy = [block copy];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (zsil_jit_is_acquired()) {
+            copy();
             return;
         }
-        [self enableJitThroughHelperWithCompletion:completion];
-    }];
+        if (!gJitWaiters) gJitWaiters = [NSMutableArray array];
+        [gJitWaiters addObject:copy];
+    });
 }
 
-+ (void)startJitIfNeeded {
++ (void)showJitPrompt {
     if (zsil_jit_is_acquired()) return;
-    if (![self jitAutoEnable]) {
-        ZLog(@"[LetheInterp] JIT auto-enable is off; waiting for Enable JIT");
-        return;
+    gJitPromptDismissed = NO;
+    if (!gJitPrompt.viewIfLoaded.window) [self presentJitPrompt];
+}
+
++ (void)presentJitPrompt {
+    UIViewController *presenter = zs_key_window().rootViewController;
+    while (presenter.presentedViewController && !presenter.presentedViewController.isBeingDismissed) {
+        presenter = presenter.presentedViewController;
     }
-    [self acquireJitWithCompletion:^(BOOL acquired) {
-        ZLog(@"[LetheInterp] startup JIT acquisition %@", acquired ? @"succeeded" : @"failed");
+    if (!presenter) return;
+    NSString *message = @"Lethe is paused until JIT is enabled. Use StikDebug or any other JIT activation tool; Lethe continues on its own once JIT is detected.\n\nOn iOS 26 TXM devices, use StikDebug's universal.js script and keep StikDebug running.";
+    if (getenv("LC_HOME_PATH")) {
+        message = [message stringByAppendingString:@"\n\nIn LiveContainer, turn on \u201cUse LiveContainer's Bundle ID\u201d before using Open StikDebug."];
+    }
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Enable JIT"
+                                                                   message:message
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Open StikDebug" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        gJitPromptDismissed = YES;
+        [self openStikDebug];
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:^(UIAlertAction *action) {
+        gJitPromptDismissed = YES;
+    }]];
+    gJitPrompt = alert;
+    [presenter presentViewController:alert animated:YES completion:nil];
+}
+
++ (void)openStikDebug {
+    NSURLComponents *components = [NSURLComponents new];
+    components.scheme = @"stikdebug";
+    components.host = @"enable-jit";
+    components.queryItems = @[
+        [NSURLQueryItem queryItemWithName:@"bundle-id" value:NSBundle.mainBundle.bundleIdentifier],
+        [NSURLQueryItem queryItemWithName:@"pid" value:@(getpid()).stringValue],
+        [NSURLQueryItem queryItemWithName:@"script-name" value:@"universal.js"],
+    ];
+    [UIApplication.sharedApplication openURL:components.URL options:@{} completionHandler:^(BOOL success) {
+        if (success) return;
+        ZLog(@"[LetheInterp] could not open StikDebug");
+        gJitPromptDismissed = NO;
     }];
 }
 
 + (NSString *)jitLastError {
-    if (gLastJitMessage.length > 0) return gLastJitMessage;
-    const char *error = zsil_jit_last_error();
-    return (error && error[0]) ? [NSString stringWithUTF8String:error] : @"";
-}
-
-+ (void)clearJitMessage {
-    gLastJitMessage = nil;
+    return gLastJitMessage ?: @"";
 }
 
 + (NSString *)modsRoot {

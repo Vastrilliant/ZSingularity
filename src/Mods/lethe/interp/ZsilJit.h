@@ -24,7 +24,6 @@ int zsil_jit_is_debugged(void);
 int zsil_jit_is_traced(void);
 int zsil_jit_install_trap_handler(void);
 void *zsil_jit_prepare_region(void *addr, size_t len);
-void zsil_jit_detach(void);
 int zsil_jit_acquire(void);
 int zsil_jit_is_acquired(void);
 const char *zsil_jit_last_error(void);

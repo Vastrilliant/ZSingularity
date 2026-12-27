@@ -2,8 +2,6 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-extern NSNotificationName const ZSJitDidChangeNotification;
-
 typedef void (^ZSLetheDllUpdateCompletion)(NSArray<NSDictionary *> * _Nullable updates, NSString * _Nullable error);
 
 @interface LetheInterpLoader : NSObject
@@ -13,13 +11,10 @@ typedef void (^ZSLetheDllUpdateCompletion)(NSArray<NSDictionary *> * _Nullable u
 + (BOOL)mTCustomScriptsEnabled;
 + (void)setMTCustomScriptsEnabled:(BOOL)enabled;
 + (BOOL)jitAcquired;
-+ (BOOL)jitAutoEnable;
-+ (void)setJitAutoEnable:(BOOL)enabled;
-+ (BOOL)acquireJit;
-+ (void)acquireJitWithCompletion:(void (^)(BOOL acquired))completion;
-+ (void)startJitIfNeeded;
++ (void)startJitCheck;
++ (void)whenJitAcquired:(dispatch_block_t)block;
++ (void)showJitPrompt;
 + (NSString *)jitLastError;
-+ (void)clearJitMessage;
 + (BOOL)loadStaticDlls;
 + (void)prepareManagedRuntimeWithCompletion:(void (^)(BOOL ready))completion;
 + (BOOL)staticAssemblyNamed:(NSString *)name;

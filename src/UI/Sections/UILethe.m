@@ -2,20 +2,10 @@
 #import "UIInternal.h"
 #import "Lethe.dll.h"
 #import "LetheInterpLoader.h"
-#import "jit/ZSJitHelper.h"
+#import "LetheRedirect.h"
 
 static const CGFloat kZSLetheDeleteWidth = 72;
 static const CGFloat kZSLetheDeleteGap = 8;
-
-@interface ZSJitPairingPicker : NSObject <UIDocumentPickerDelegate>
-@property (nonatomic, copy) void (^completion)(NSURL *url);
-@end
-
-@implementation ZSJitPairingPicker
-- (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
-    if (self.completion && urls.firstObject) self.completion(urls.firstObject);
-}
-@end
 
 @interface ZSLetheModCard : UIView <UIGestureRecognizerDelegate>
 @property (nonatomic, copy) NSString *modID;
@@ -122,11 +112,7 @@ static const CGFloat kZSLetheDeleteGap = 8;
 
 @interface ZSLetheModsView () <UIDocumentPickerDelegate>
 @property (nonatomic, strong) id observer;
-@property (nonatomic, strong) id jitObserver;
-@property (nonatomic, strong) id pairingObserver;
-@property (nonatomic, strong) ZSJitPairingPicker *pairingPicker;
 @property (nonatomic, strong) UIButton *jitButton;
-@property (nonatomic, strong) UIButton *jitAddressButton;
 @property (nonatomic, strong) UILabel *jitLabel;
 @property (nonatomic, strong) UIButton *updateButton;
 @property (nonatomic, strong) UILabel *updateLabel;
@@ -143,42 +129,23 @@ static const CGFloat kZSLetheDeleteGap = 8;
     self.spacing = 8;
     self.translatesAutoresizingMaskIntoConstraints = NO;
 
-    self.jitButton = zs_make_grouped_action_button(@"Enable JIT", [UIColor colorWithRed:0.55 green:0.42 blue:1.0 alpha:1.0]);
-    [self.jitButton addTarget:self action:@selector(enableJitTapped) forControlEvents:UIControlEventTouchUpInside];
-    self.jitAddressButton = zs_make_grouped_action_button(@"JIT Device Address", [UIColor colorWithRed:0.55 green:0.42 blue:1.0 alpha:1.0]);
-    [self.jitAddressButton addTarget:self action:@selector(editJitAddressTapped) forControlEvents:UIControlEventTouchUpInside];
-    UIView *jitCard = zs_make_grouped_action_card(@[self.jitButton, self.jitAddressButton]);
-    jitCard.layer.borderWidth = 1;
-    jitCard.layer.borderColor = [zs_accent_green_color() colorWithAlphaComponent:0.2].CGColor;
-    [self addArrangedSubview:jitCard];
+    if ([LetheRedirect isModeActive]) {
+        self.jitButton = zs_make_grouped_action_button(@"Enable JIT", [UIColor colorWithRed:0.55 green:0.42 blue:1.0 alpha:1.0]);
+        [self.jitButton addTarget:self action:@selector(enableJitTapped) forControlEvents:UIControlEventTouchUpInside];
+        UIView *jitCard = zs_make_grouped_action_card(@[self.jitButton]);
+        jitCard.layer.borderWidth = 1;
+        jitCard.layer.borderColor = [zs_accent_green_color() colorWithAlphaComponent:0.2].CGColor;
+        [self addArrangedSubview:jitCard];
 
-    UIButton *importPairingButton = zs_make_grouped_action_button(@"Import Pairing File", [UIColor colorWithRed:0.55 green:0.42 blue:1.0 alpha:1.0]);
-    [importPairingButton addTarget:self action:@selector(importPairingTapped) forControlEvents:UIControlEventTouchUpInside];
-    UIButton *removePairingButton = zs_make_grouped_action_button(@"Remove Pairing", [UIColor colorWithRed:0.55 green:0.42 blue:1.0 alpha:1.0]);
-    [removePairingButton addTarget:self action:@selector(removePairingTapped) forControlEvents:UIControlEventTouchUpInside];
-    UIView *pairingCard = zs_make_grouped_action_card(@[importPairingButton, removePairingButton]);
-    pairingCard.layer.borderWidth = 1;
-    pairingCard.layer.borderColor = [zs_accent_green_color() colorWithAlphaComponent:0.2].CGColor;
-    [self addArrangedSubview:pairingCard];
-
-    ZSRow *autoJitRow = zs_make_switch_row(@"Enable JIT on startup", [LetheInterpLoader jitAutoEnable]);
-    zs_add_unavailable_subtext(autoJitRow, @"Acquires JIT before any managed DLL or BepInEx component is allowed to run.");
-    [autoJitRow.toggle addAction:[UIAction actionWithHandler:^(__kindof UIAction *action) {
-        [LetheInterpLoader setJitAutoEnable:((UISwitch *)action.sender).isOn];
-    }] forControlEvents:UIControlEventValueChanged];
-    UIView *autoJitCard = zs_make_grouped_action_card(@[autoJitRow]);
-    autoJitCard.layer.borderWidth = 1;
-    autoJitCard.layer.borderColor = [zs_accent_green_color() colorWithAlphaComponent:0.2].CGColor;
-    [self addArrangedSubview:autoJitCard];
-
-    UILabel *jitLabel = [[UILabel alloc] init];
-    jitLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    jitLabel.textColor = [UIColor colorWithWhite:1 alpha:0.6];
-    jitLabel.font = zs_mono_font(10, UIFontWeightRegular);
-    jitLabel.numberOfLines = 0;
-    self.jitLabel = jitLabel;
-    [self addArrangedSubview:jitLabel];
-    [self refreshJitState];
+        UILabel *jitLabel = [[UILabel alloc] init];
+        jitLabel.translatesAutoresizingMaskIntoConstraints = NO;
+        jitLabel.textColor = [UIColor colorWithWhite:1 alpha:0.6];
+        jitLabel.font = zs_mono_font(10, UIFontWeightRegular);
+        jitLabel.numberOfLines = 0;
+        self.jitLabel = jitLabel;
+        [self addArrangedSubview:jitLabel];
+        [self refreshJitState];
+    }
 
     UIButton *loadButton = zs_make_grouped_action_button(@"Load Mods", [UIColor colorWithRed:0.55 green:0.42 blue:1.0 alpha:1.0]);
     [loadButton addTarget:self action:@selector(loadTapped) forControlEvents:UIControlEventTouchUpInside];
@@ -230,16 +197,7 @@ static const CGFloat kZSLetheDeleteGap = 8;
                                                             usingBlock:^(NSNotification *note) {
         [weakSelf reload];
     }];
-    _jitObserver = [NSNotificationCenter.defaultCenter addObserverForName:ZSJitDidChangeNotification
-                                                                   object:nil
-                                                                    queue:NSOperationQueue.mainQueue
-                                                               usingBlock:^(NSNotification *note) {
-        [weakSelf refreshJitState];
-    }];
-    _pairingObserver = [NSNotificationCenter.defaultCenter addObserverForName:ZSJitPairingDidChangeNotification
-                                                                       object:nil
-                                                                        queue:NSOperationQueue.mainQueue
-                                                                   usingBlock:^(NSNotification *note) {
+    [LetheInterpLoader whenJitAcquired:^{
         [weakSelf refreshJitState];
     }];
     [self reload];
@@ -251,131 +209,24 @@ static const CGFloat kZSLetheDeleteGap = 8;
 
 - (void)dealloc {
     if (_observer) [NSNotificationCenter.defaultCenter removeObserver:_observer];
-    if (_jitObserver) [NSNotificationCenter.defaultCenter removeObserver:_jitObserver];
-    if (_pairingObserver) [NSNotificationCenter.defaultCenter removeObserver:_pairingObserver];
 }
 
 - (void)refreshJitState {
     BOOL acquired = [LetheInterpLoader jitAcquired];
     [self.jitButton setTitle:acquired ? @"JIT Enabled" : @"Enable JIT" forState:UIControlStateNormal];
-    [self.jitAddressButton setTitle:[NSString stringWithFormat:@"JIT Device Address: %@", [ZSJitHelper deviceAddress]] forState:UIControlStateNormal];
     NSString *error = [LetheInterpLoader jitLastError];
-    NSString *pin = [ZSJitHelper pairingPin];
     if (acquired) {
         self.jitLabel.text = @"JIT: enabled";
-    } else if ([ZSJitHelper pairingInProgress]) {
-        self.jitLabel.text = pin.length > 0
-            ? [NSString stringWithFormat:@"JIT pairing: enter code %@ in Settings > Privacy & Security > Developer Mode > Pair with ZSingularity.", pin]
-            : @"JIT pairing: open Settings > Privacy & Security > Developer Mode and pair with ZSingularity.";
     } else if (error.length > 0) {
         self.jitLabel.text = [NSString stringWithFormat:@"JIT: not enabled (%@)", error];
-    } else if ([ZSJitHelper hasPairing]) {
-        self.jitLabel.text = @"JIT: not enabled. Pairing file stored — tap Enable JIT.";
-        [self refreshVpnHint];
     } else {
-        self.jitLabel.text = @"JIT: not enabled. Nothing runs until JIT is acquired.";
-        [self refreshVpnHint];
+        self.jitLabel.text = @"JIT: not enabled. Nothing Lethe related runs until it is.";
     }
-}
-
-- (void)refreshVpnHint {
-    if ([LetheInterpLoader jitAcquired] || [ZSJitHelper pairingInProgress] || [LetheInterpLoader jitLastError].length > 0) return;
-    __weak typeof(self) weakSelf = self;
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        NSString *detail = nil;
-        ZSJitLoopbackStatus vpn = [ZSJitHelper loopbackVPNStatusWithDetail:&detail];
-        dispatch_async(dispatch_get_main_queue(), ^{
-            ZSLetheModsView *strongSelf = weakSelf;
-            if (!strongSelf || [LetheInterpLoader jitAcquired] || [ZSJitHelper pairingInProgress]) return;
-            if (vpn == ZSJitLoopbackStatusMissing) {
-                strongSelf.jitLabel.text = [NSString stringWithFormat:@"JIT: not enabled — LocalDevVPN is not routing %@ (%@). Connect LocalDevVPN; on iOS 26.4+ set LocalDevVPN's IPs inside your Wi-Fi subnet.", [ZSJitHelper deviceAddress], detail ?: @"unreachable"];
-            } else if (vpn == ZSJitLoopbackStatusBlocked) {
-                strongSelf.jitLabel.text = [NSString stringWithFormat:@"JIT: not enabled — LocalDevVPN is present, but connecting to %@ was blocked (%@). On iOS 26.4+ set LocalDevVPN's device and tunnel IPs inside your Wi-Fi subnet (same mask as your router) and enter the tunnel IP in JIT Device Address.", [ZSJitHelper deviceAddress], detail ?: @"unknown"];
-            }
-        });
-    });
-}
-
-- (void)showJitAlertWithTitle:(NSString *)title message:(NSString *)message {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
-                                                                   message:message
-                                                            preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [zs_key_window().rootViewController presentViewController:alert animated:YES completion:nil];
-    });
-}
-
-- (void)importPairingTapped {
-    ZSJitPairingPicker *picker = [ZSJitPairingPicker new];
-    __weak typeof(self) weakSelf = self;
-    picker.completion = ^(NSURL *url) {
-        BOOL scoped = [url startAccessingSecurityScopedResource];
-        NSData *data = [NSData dataWithContentsOfURL:url];
-        if (scoped) [url stopAccessingSecurityScopedResource];
-        NSString *error = nil;
-        BOOL ok = data.length > 0 && [ZSJitHelper importPairingData:data error:&error];
-        [LetheInterpLoader clearJitMessage];
-        [weakSelf refreshJitState];
-        [weakSelf showJitAlertWithTitle:ok ? @"Pairing File Imported" : @"Pairing File Failed"
-                                  message:ok ? @"The pairing file was saved. Tap Enable JIT to attach the debugger." : (error ?: @"Could not read the pairing file.")];
-    };
-    self.pairingPicker = picker;
-
-    UIDocumentPickerViewController *pickerVC = nil;
-    if (@available(iOS 14.0, *)) {
-        pickerVC = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeData, UTTypeItem]];
-    } else {
-        pickerVC = [[UIDocumentPickerViewController alloc] initWithDocumentTypes:@[@"public.data", @"public.item"] inMode:UIDocumentPickerModeOpen];
-    }
-    pickerVC.delegate = picker;
-    [zs_key_window().rootViewController presentViewController:pickerVC animated:YES completion:nil];
-}
-
-- (void)removePairingTapped {
-    [ZSJitHelper clearPairing];
-    [LetheInterpLoader clearJitMessage];
-    [self refreshJitState];
-    [self showJitAlertWithTitle:@"Pairing Removed" message:@"The stored pairing was removed. The next Enable JIT will ask you to pair again."];
 }
 
 - (void)enableJitTapped {
-    if ([LetheInterpLoader jitAcquired]) return;
-    self.jitButton.enabled = NO;
-    [self.jitButton setTitle:@"Enabling JIT..." forState:UIControlStateNormal];
-    __weak typeof(self) weakSelf = self;
-    [LetheInterpLoader acquireJitWithCompletion:^(BOOL acquired) {
-        ZSLetheModsView *strongSelf = weakSelf;
-        if (!strongSelf) return;
-        strongSelf.jitButton.enabled = YES;
-        [strongSelf refreshJitState];
-    }];
-}
-
-- (void)editJitAddressTapped {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"JIT Device Address"
-                                                                   message:@"The loopback VPN address StikJIT connects to (default 10.7.0.1). On iOS 26.4+, set LocalDevVPN's device and tunnel IPs inside your Wi-Fi subnet and enter the tunnel IP here."
-                                                            preferredStyle:UIAlertControllerStyleAlert];
-    [alert addTextFieldWithConfigurationHandler:^(UITextField *textField) {
-        textField.text = [ZSJitHelper deviceAddress];
-        textField.keyboardType = UIKeyboardTypeNumbersAndPunctuation;
-        textField.autocorrectionType = UITextAutocorrectionTypeNo;
-    }];
-    __weak typeof(self) weakSelf = self;
-    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Save" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
-        NSString *address = alert.textFields.firstObject.text;
-        if (![ZSJitHelper isValidIPv4Address:address]) {
-            [weakSelf showJitAlertWithTitle:@"Invalid Address" message:@"Enter an IPv4 address such as 10.7.0.1."];
-            return;
-        }
-        [ZSJitHelper setDeviceAddress:address];
-        [LetheInterpLoader clearJitMessage];
-        [weakSelf refreshJitState];
-    }]];
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [zs_key_window().rootViewController presentViewController:alert animated:YES completion:nil];
-    });
+    [self refreshJitState];
+    [LetheInterpLoader showJitPrompt];
 }
 
 - (void)checkDllUpdates {

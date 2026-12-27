@@ -1108,30 +1108,19 @@ static void LMChanged(void) {
 }
 
 static BOOL gContentLoadingStarted;
-static BOOL gContentLoadingWaiting;
 static BOOL gContentLoadingPreparing;
 
 + (void)startContentLoading {
     zs_on_unity_ready(^{
-        if (gContentLoadingStarted || gContentLoadingPreparing) return;
-        if (![LetheInterpLoader jitAcquired]) {
-            if (!gContentLoadingWaiting) {
-                gContentLoadingWaiting = YES;
-                ZLog(@"[Lethe] JIT not acquired; Lethe content loading is paused");
-                [[NSNotificationCenter defaultCenter] addObserverForName:ZSJitDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
-                    gContentLoadingWaiting = NO;
-                    [LetheMods startContentLoading];
-                }];
-            }
-            [LetheInterpLoader startJitIfNeeded];
-            return;
-        }
-        gContentLoadingPreparing = YES;
-        [LetheInterpLoader prepareManagedRuntimeWithCompletion:^(BOOL ready) {
-            gContentLoadingPreparing = NO;
-            if (gContentLoadingStarted) return;
-            gContentLoadingStarted = YES;
-            [LetheMods contentLoadingReady];
+        [LetheInterpLoader whenJitAcquired:^{
+            if (gContentLoadingStarted || gContentLoadingPreparing) return;
+            gContentLoadingPreparing = YES;
+            [LetheInterpLoader prepareManagedRuntimeWithCompletion:^(BOOL ready) {
+                gContentLoadingPreparing = NO;
+                if (gContentLoadingStarted) return;
+                gContentLoadingStarted = YES;
+                [LetheMods contentLoadingReady];
+            }];
         }];
     });
 }

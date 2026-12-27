@@ -1,6 +1,7 @@
 #import "LetheRedirect.h"
 #import "LetheAuth.h"
 #import "Lethe.dll.h"
+#import "LetheInterpLoader.h"
 #import "ZTweakLog.h"
 #import "Engine.h"
 #import "Hook.h"
@@ -393,6 +394,7 @@ static NSData *LRMatchPacketID(NSData *data, NSNumber *packetID) {
 
 @interface LRProtocol : NSURLProtocol
 @property (nonatomic, strong) NSURLSessionDataTask *task;
+@property (atomic, assign) BOOL stopped;
 @end
 
 @implementation LRProtocol
@@ -411,6 +413,22 @@ static NSData *LRMatchPacketID(NSData *data, NSNumber *packetID) {
 }
 
 - (void)startLoading {
+    if ([LetheInterpLoader jitAcquired]) {
+        [self forwardRequest];
+        return;
+    }
+    ZLog(@"[Lethe] holding %@ until JIT is enabled", self.request.URL.path);
+    CFRunLoopRef loop = (CFRunLoopRef)CFRetain(CFRunLoopGetCurrent());
+    [LetheInterpLoader whenJitAcquired:^{
+        CFRunLoopPerformBlock(loop, kCFRunLoopCommonModes, ^{
+            if (!self.stopped) [self forwardRequest];
+        });
+        CFRunLoopWakeUp(loop);
+        CFRelease(loop);
+    }];
+}
+
+- (void)forwardRequest {
     NSString *path = self.request.URL.path;
     NSData *body = self.request.HTTPBody ?: LRStreamData(self.request.HTTPBodyStream);
     NSString *timestamp = [self.request valueForHTTPHeaderField:@"Content-Encrypted"];
@@ -484,6 +502,7 @@ static NSData *LRMatchPacketID(NSData *data, NSNumber *packetID) {
 }
 
 - (void)stopLoading {
+    self.stopped = YES;
     [self.task cancel];
 }
 
@@ -627,6 +646,7 @@ __attribute__((constructor)) static void LRBootstrap(void) {
         gLetheMode = LRApplyProfile([LetheRedirect isModeRequested]);
         if (gLetheLogging || gLetheMode) LRInstall();
         if (gLetheMode) {
+            [LetheInterpLoader startJitCheck];
             [LetheMods startContentLoading];
             NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
             ZLog(@"[Lethe] Documents: %@", [[NSFileManager.defaultManager contentsOfDirectoryAtPath:documents error:nil] componentsJoinedByString:@", "]);

@@ -15,8 +15,6 @@ const TRUE_KEYS = [
 ];
 const LOCATION_KEYS = ["NSLocationWhenInUseUsageDescription", "NSLocationAlwaysAndWhenInUseUsageDescription"];
 const LOCATION_TEXT = "Used by the Keep Alive developer tool to prevent suspension during testing.";
-const LOCAL_NETWORK_TEXT = "Used to announce the ZSingularity JIT pairing service on the local network.";
-const BONJOUR_SERVICES = ["_remotepairing-pairable-host._tcp", "_remotepairing._tcp"];
 const SIGNATURE_KEY = "ZSInjectionSignature";
 const SIGNATURE_VALUE = "ZSPortal.v1";
 const DYLIB_NAME = "ZSingularity.dylib";
@@ -74,15 +72,6 @@ export async function inject(ipa, payload, opts = {}) {
     log("Info.plist " + k + ": " + (root.get(k) === undefined ? "(unset)" : "(was set)") + " -> set");
     root.set(k, LOCATION_TEXT);
   }
-  log("Info.plist NSLocalNetworkUsageDescription: " + (root.get("NSLocalNetworkUsageDescription") === undefined ? "(unset)" : "(was set)") + " -> set");
-  root.set("NSLocalNetworkUsageDescription", LOCAL_NETWORK_TEXT);
-  const existingBonjour = root.get("NSBonjourServices");
-  const bonjour = Array.isArray(existingBonjour) ? existingBonjour.slice() : [];
-  for (const service of BONJOUR_SERVICES) {
-    if (!bonjour.includes(service)) bonjour.push(service);
-  }
-  log("Info.plist NSBonjourServices: " + JSON.stringify(existingBonjour) + " -> " + JSON.stringify(bonjour));
-  root.set("NSBonjourServices", bonjour);
   log("Info.plist " + SIGNATURE_KEY + ": " + JSON.stringify(root.get(SIGNATURE_KEY)) + " -> " + SIGNATURE_VALUE);
   root.set(SIGNATURE_KEY, SIGNATURE_VALUE);
   log("Info.plist UIBackgroundModes: " + JSON.stringify(root.get("UIBackgroundModes")) + " -> [\"location\"]");
@@ -194,8 +183,6 @@ export async function inject(ipa, payload, opts = {}) {
   if (opts.embedAppex !== false) {
     if (payload.appex) appexes.push(await prepareAppex(payload.appex, appId, log));
     else warnings.push("No memory donor extension was supplied, so RamBypass will be unavailable.");
-    if (payload.jitHelper) appexes.push(await prepareAppex(payload.jitHelper, appId, log));
-    else warnings.push("No JIT helper extension was supplied, so on-device JIT enablement will be unavailable.");
   }
 
   const dylibDest = appDir + "/Frameworks/" + DYLIB_NAME;
