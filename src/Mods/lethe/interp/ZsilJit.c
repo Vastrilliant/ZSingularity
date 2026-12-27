@@ -400,6 +400,18 @@ void *mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offset)
 
 #endif
 
+int zsil_jit_owns_range(const void *address, size_t length) {
+#if defined(__APPLE__)
+    uintptr_t start = (uintptr_t)address;
+    if (!gPool || start >= gPool + gPoolSize) return 0;
+    return start >= gPool || length > gPool - start;
+#else
+    (void)address;
+    (void)length;
+    return 0;
+#endif
+}
+
 int zsil_jit_install_trap_handler(void) {
 #if defined(__APPLE__)
     struct sigaction sa;

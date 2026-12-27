@@ -15,7 +15,10 @@
 #include <mono/utils/mono-publib.h>
 
 #if defined(__APPLE__)
+#include "ZsilJit.h"
 #include <dlfcn.h>
+#include <mach/mach.h>
+#include <sys/mman.h>
 #endif
 
 #include <stdarg.h>
@@ -61,6 +64,51 @@ static void *mono_dl_fallback_symbol(void *handle, const char *name, char **err,
     (void)user_data;
     return dlsym(RTLD_DEFAULT, name);
 }
+
+typedef const void *(*ZsilPInvokeOverrideFn)(const char *libraryName, const char *entrypointName);
+extern void mono_loader_install_pinvoke_override(ZsilPInvokeOverrideFn fn);
+extern int mono_mprotect(void *addr, size_t length, int flags);
+extern kern_return_t mach_vm_protect(vm_map_t task, uint64_t address, uint64_t size, boolean_t setMaximum, vm_prot_t protection);
+
+static int keeps_pool_protection(const char *caller, uint64_t address, uint64_t length, int prot) {
+    static unsigned logged;
+    int owned = zsil_jit_owns_range((const void *)(uintptr_t)address, (size_t)length);
+    if (__atomic_fetch_add(&logged, 1, __ATOMIC_RELAXED) < 64) {
+        mono_log(1, "%s(0x%llx, %llu, %d) %s", caller, (unsigned long long)address,
+                 (unsigned long long)length, prot, owned ? "ignored for JIT pool" : "passed through");
+    }
+    return owned;
+}
+
+static int override_mprotect(void *addr, size_t length, int prot) {
+    if (keeps_pool_protection("mprotect", (uint64_t)(uintptr_t)addr, length, prot)) return 0;
+    return mprotect(addr, length, prot);
+}
+
+static int override_mono_mprotect(void *addr, size_t length, int flags) {
+    if (keeps_pool_protection("mono_mprotect", (uint64_t)(uintptr_t)addr, length, flags)) return 0;
+    return mono_mprotect(addr, length, flags);
+}
+
+static kern_return_t override_vm_protect(vm_map_t task, vm_address_t address, vm_size_t size, boolean_t setMaximum, vm_prot_t protection) {
+    if (task == mach_task_self() && keeps_pool_protection("vm_protect", address, size, protection)) return KERN_SUCCESS;
+    return vm_protect(task, address, size, setMaximum, protection);
+}
+
+static kern_return_t override_mach_vm_protect(vm_map_t task, uint64_t address, uint64_t size, boolean_t setMaximum, vm_prot_t protection) {
+    if (task == mach_task_self() && keeps_pool_protection("mach_vm_protect", address, size, protection)) return KERN_SUCCESS;
+    return mach_vm_protect(task, address, size, setMaximum, protection);
+}
+
+static const void *mono_pinvoke_override(const char *libraryName, const char *entrypointName) {
+    (void)libraryName;
+    if (!entrypointName) return NULL;
+    if (strcmp(entrypointName, "mprotect") == 0) return (const void *)override_mprotect;
+    if (strcmp(entrypointName, "mono_mprotect") == 0) return (const void *)override_mono_mprotect;
+    if (strcmp(entrypointName, "vm_protect") == 0) return (const void *)override_vm_protect;
+    if (strcmp(entrypointName, "mach_vm_protect") == 0) return (const void *)override_mach_vm_protect;
+    return NULL;
+}
 #endif
 
 void zsil_mono_set_logger(ZsilMonoLogFn fn) {
@@ -92,6 +140,7 @@ int zsil_mono_start(const char *assembliesDir) {
     gError[0] = 0;
 #if defined(__APPLE__)
     mono_dl_fallback_register(mono_dl_fallback_load, mono_dl_fallback_symbol, NULL, NULL);
+    mono_loader_install_pinvoke_override(mono_pinvoke_override);
 #endif
     mono_set_assemblies_path(assembliesDir);
     gDomain = mono_jit_init_version("LimbusCompany", "v4.0.30319");
