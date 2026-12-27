@@ -7,6 +7,7 @@
 
 #if defined(__APPLE__)
 #include <dlfcn.h>
+#include <libkern/OSCacheControl.h>
 #include <mach-o/getsect.h>
 #include <mach-o/loader.h>
 #include <mach/mach.h>
@@ -292,6 +293,33 @@ void zsil_jit_detach(void) {
 #endif
 }
 
+#if defined(__APPLE__)
+static void zsil_probe_dual_map(void *rx) {
+    vm_address_t rw = 0;
+    vm_prot_t current = 0, maximum = 0;
+    kern_return_t kr = vm_remap(mach_task_self(), &rw, ZSIL_JIT_PAGE_SIZE, 0, VM_FLAGS_ANYWHERE, mach_task_self(),
+                                (vm_address_t)(uintptr_t)rx, FALSE, &current, &maximum, VM_INHERIT_NONE);
+    if (kr != KERN_SUCCESS) {
+        jit_log(2, "dual map probe: vm_remap=%d", kr);
+        return;
+    }
+    kr = vm_protect(mach_task_self(), rw, ZSIL_JIT_PAGE_SIZE, FALSE, VM_PROT_READ | VM_PROT_WRITE);
+    int rwProt = 0, rwMax = 0, rxProt = 0, rxMax = 0;
+    zsil_page_protection((void *)(uintptr_t)rw, &rwProt, &rwMax);
+    zsil_page_protection(rx, &rxProt, &rxMax);
+    jit_log(1, "dual map probe: rx=%p prot=%d rw=%p prot=%d vm_protect=%d", rx, rxProt, (void *)(uintptr_t)rw, rwProt, kr);
+    if (kr == KERN_SUCCESS && (rwProt & VM_PROT_WRITE) && (rxProt & VM_PROT_EXECUTE)) {
+        volatile uint32_t *code = (volatile uint32_t *)(uintptr_t)rw;
+        code[0] = 0x52800540u;
+        code[1] = 0xd65f03c0u;
+        sys_icache_invalidate(rx, 2 * sizeof(uint32_t));
+        int (*probe)(void) = (int (*)(void))rx;
+        jit_log(1, "dual map probe: executed, returned %d", probe());
+    }
+    vm_deallocate(mach_task_self(), rw, ZSIL_JIT_PAGE_SIZE);
+}
+#endif
+
 int zsil_jit_acquire(void) {
     if (gAcquired) return 1;
     gError[0] = 0;
@@ -324,6 +352,7 @@ int zsil_jit_acquire(void) {
         gPreparedPage = allocated;
         gAcquired = 1;
         jit_log(1, "JIT acquired via debugger allocation (%p, prot=%d max=%d)", allocated, aprot, amax);
+        zsil_probe_dual_map(allocated);
         return 1;
     }
     jit_set_error(allocated
