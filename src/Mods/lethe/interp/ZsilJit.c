@@ -7,6 +7,7 @@
 
 #if defined(__APPLE__)
 #include <dlfcn.h>
+#include <mach-o/getsect.h>
 #include <mach-o/loader.h>
 #include <mach/mach.h>
 #include <mach/vm_region.h>
@@ -119,24 +120,13 @@ static void zsil_init_image_range(void) {
     if (gSelfImageStart) return;
     Dl_info info;
     if (dladdr((const void *)&zsil_init_image_range, &info) == 0 || !info.dli_fbase) return;
-    uintptr_t base = (uintptr_t)info.dli_fbase;
     const struct mach_header_64 *header = (const struct mach_header_64 *)info.dli_fbase;
     if (header->magic != MH_MAGIC_64) return;
-    uintptr_t end = base;
-    const struct load_command *cmd = (const struct load_command *)(header + 1);
-    for (uint32_t i = 0; i < header->ncmds; i++) {
-        if (cmd->cmdsize == 0) break;
-        if (cmd->cmd == LC_SEGMENT_64) {
-            const struct segment_command_64 *seg = (const struct segment_command_64 *)cmd;
-            uintptr_t segEnd = (uintptr_t)seg->vmaddr + (uintptr_t)seg->vmsize;
-            if (segEnd > end) end = segEnd;
-        }
-        cmd = (const struct load_command *)((const uint8_t *)cmd + cmd->cmdsize);
-    }
-    if (end > base) {
-        gSelfImageStart = base;
-        gSelfImageEnd = end;
-    }
+    unsigned long size = 0;
+    uint8_t *text = getsegmentdata(header, SEG_TEXT, &size);
+    if (!text || !size) return;
+    gSelfImageStart = (uintptr_t)text;
+    gSelfImageEnd = (uintptr_t)text + size;
 }
 
 static void zsil_init_mmap_hook(void) {
@@ -193,6 +183,8 @@ void *mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offset)
                 return arena;
             }
         }
+        zsil_page_protection(arena, &arenaProt, &arenaMax);
+        jit_log(2, "debugger arena %p rejected: vm_protect=%d prot=%d max=%d", arena, kr, arenaProt, arenaMax);
         vm_deallocate(mach_task_self(), (vm_address_t)(uintptr_t)arena, (vm_size_t)arenaSize);
     }
     void *blessed = zsil_jit_prepare_region(result, length);
