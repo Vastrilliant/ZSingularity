@@ -41,11 +41,7 @@ namespace ZsilBootstrap
                 ParameterInfo[] parameters = type.GetNestedType("MethodDelegate", BindingFlags.Public | BindingFlags.NonPublic)
                                                  .GetMethod("Invoke").GetParameters();
                 Console.WriteLine("[ZsilBootstrap] GetMethod hook takes " + string.Join(", ", Array.ConvertAll(parameters, p => p.ParameterType.Name)));
-                if (parameters.Length > 2)
-                {
-                    __result = IntPtr.Zero;
-                    return false;
-                }
+                if (parameters.Length == 3) name += "_Arguments";
             }
             __result = zsil_il2cpp_locate(name);
             return false;

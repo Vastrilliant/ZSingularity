@@ -220,6 +220,27 @@ static uintptr_t fn_call_with_stack_x1(const ZsilFunctions *functions, uintptr_t
     return 0;
 }
 
+static uintptr_t fn_packing_wrapper(const ZsilFunctions *functions, uintptr_t callee) {
+    uintptr_t found = 0;
+    for (size_t i = 0; callee && i + 1 < functions->count; i++) {
+        uintptr_t start = functions->starts[i];
+        size_t size = functions->starts[i + 1] - start;
+        if (size > 64) continue;
+        int pair = 0, third = 0, calls = 0;
+        for (size_t offset = 0; offset < size; offset += 4) {
+            uint32_t w = a64_word(start + offset);
+            if ((w & 0xFFC07FFFu) == 0xA90007E0u) pair = 1;
+            if ((w & 0xFFC003FFu) == 0xF90003E2u) third = 1;
+            if (a64_is_bl(w) && a64_branch_target(start + offset) == callee) calls = 1;
+        }
+        if (pair && third && calls) {
+            if (found) return 0;
+            found = start;
+        }
+    }
+    return found;
+}
+
 typedef uintptr_t (*ZsilExportLookup)(const char *name);
 
 static uintptr_t il2cpp_locate(const ZsilFunctions *functions, ZsilExportLookup lookup, const char *name) {
@@ -230,9 +251,10 @@ static uintptr_t il2cpp_locate(const ZsilFunctions *functions, ZsilExportLookup 
         result = fn_follow(functions, lookup("il2cpp_class_from_il2cpp_type"));
     } else if (strcmp(name, "Class_Init") == 0) {
         result = fn_first_call(functions, fn_follow(functions, lookup("il2cpp_array_new_specific")));
-    } else if (strcmp(name, "GenericMethod_GetMethod") == 0) {
+    } else if (strncmp(name, "GenericMethod_GetMethod", 23) == 0) {
         uintptr_t virtualMethod = fn_follow(functions, lookup("il2cpp_object_get_virtual_method"));
         result = fn_first_call(functions, fn_tail_call(functions, virtualMethod));
+        if (strcmp(name + 23, "_Arguments") == 0) result = fn_packing_wrapper(functions, result);
     } else if (strcmp(name, "MetadataCache_GetTypeInfoFromTypeDefinitionIndex") == 0) {
         uintptr_t imageClass = fn_follow(functions, lookup("il2cpp_image_get_class"));
         result = fn_tail_call(functions, fn_tail_call(functions, imageClass));
