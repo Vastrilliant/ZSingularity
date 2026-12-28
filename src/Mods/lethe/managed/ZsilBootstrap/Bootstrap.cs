@@ -107,6 +107,9 @@ namespace ZsilBootstrap
             string runtimeDir = Environment.GetEnvironmentVariable("ZSIL_RUNTIME_DIR");
             string staticDir = Environment.GetEnvironmentVariable("ZSIL_STATIC_DIR");
             string executablePath = Environment.GetEnvironmentVariable("ZSIL_EXECUTABLE_PATH");
+            AppContext.SetData("TRUSTED_PLATFORM_ASSEMBLIES", string.Join(Path.PathSeparator, new[] { staticDir, interopDir, runtimeDir }
+                .Where(Directory.Exists)
+                .SelectMany(directory => Directory.GetFiles(directory, "*.dll"))));
             Console.WriteLine("[ZsilBootstrap] binary=" + (gameBinary ?? ""));
             Console.WriteLine("[ZsilBootstrap] metadata=" + (metadata ?? ""));
             Console.WriteLine("[ZsilBootstrap] unity=" + (unityVersion ?? ""));
