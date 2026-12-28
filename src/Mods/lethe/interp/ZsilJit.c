@@ -635,6 +635,8 @@ int zsil_jit_is_traced(void) {
 #define ZSIL_JIT_SCRIPT_MAGIC 0x5a534a31ull
 
 static int gScriptCanPatch;
+static int gDebuggerHeld;
+static uint64_t (*gPatchedProbe)(int);
 
 __attribute__((noinline))
 static void *zsil_brk_prepare(void *addr, size_t len) {
@@ -725,12 +727,8 @@ static int zsil_prepare_pool(void) {
     }
     jit_log(1, "prepared a %zu MB JIT pool at %p, detaching the debugger", size >> 20, pool);
 #if defined(__aarch64__)
-    ZsilProbeFn patched = zsil_patch_probe();
-    zsil_brk_detach();
-    if (patched) {
-        jit_log(1, "patch probe: detached, calling again, debugger attached: %d", zsil_jit_is_traced());
-        jit_log(1, "patch probe: detached call returned %llu (expected 42)", (unsigned long long)patched(99));
-    }
+    gPatchedProbe = zsil_patch_probe();
+    gDebuggerHeld = 1;
 #endif
     if (!zsil_wx_install_handlers()) {
         jit_set_error("JIT is not usable: could not install the write fault handlers");
@@ -744,14 +742,6 @@ static int zsil_prepare_pool(void) {
     int (*probe)(void) = (int (*)(void))pool;
     int value = probe();
     jit_log(1, "write-through probe returned %d, debugger attached: %d", value, zsil_jit_is_traced());
-#if defined(__aarch64__)
-    if (patched) {
-        for (int i = 0; i < 200 && zsil_jit_is_traced(); i++) usleep(10000);
-        int traced = zsil_jit_is_traced();
-        unsigned long long again = (unsigned long long)patched(99);
-        jit_log(1, "patch probe: late call returned %llu (expected 42), debugger attached: %d", again, traced);
-    }
-#endif
     if (value != 42) {
         jit_set_error("JIT is not usable: could not write and execute through the alias of %p", pool);
         return 0;
@@ -763,6 +753,41 @@ static int zsil_prepare_pool(void) {
     return 1;
 }
 #endif
+
+int zsil_jit_can_patch(void) {
+#if defined(__APPLE__) && defined(__aarch64__)
+    return gDebuggerHeld && gScriptCanPatch;
+#else
+    return 0;
+#endif
+}
+
+int zsil_jit_patch_code(void *target, const void *bytes, size_t length) {
+#if defined(__APPLE__) && defined(__aarch64__)
+    if (!zsil_jit_can_patch() || !zsil_brk_patch(target, bytes, length)) return 0;
+    sys_icache_invalidate(target, length);
+    return 1;
+#else
+    (void)target;
+    (void)bytes;
+    (void)length;
+    return 0;
+#endif
+}
+
+void zsil_jit_detach(void) {
+#if defined(__APPLE__) && defined(__aarch64__)
+    if (!gDebuggerHeld) return;
+    gDebuggerHeld = 0;
+    zsil_brk_detach();
+    for (int i = 0; i < 200 && zsil_jit_is_traced(); i++) usleep(10000);
+    if (!zsil_wx_claim_exceptions()) jit_log(2, "could not reclaim the write fault port after detaching");
+    jit_log(1, "debugger detached, still attached: %d", zsil_jit_is_traced());
+    if (gPatchedProbe) {
+        jit_log(1, "patch probe: late call returned %llu (expected 42)", (unsigned long long)gPatchedProbe(99));
+    }
+#endif
+}
 
 int zsil_jit_acquire(void) {
     if (gAcquired) return 1;
