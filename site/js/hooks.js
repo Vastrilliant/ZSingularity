@@ -93,6 +93,11 @@ const TARGETS = [
     "528000283938da88f9405a60b4001e4052800001d2800002956d04d5f9403260"],
 ];
 
+export const HOOK_NAMES = [
+  ...TARGETS.map(([name]) => name),
+  ...["GenericMethod_GetMethod", "GetTypeInfoFromTypeDefinitionIndex", "GetFieldDefaultValue", "Class_FromIl2CppType", "Class_FromName"].map((n) => "Il2CppInterop." + n),
+];
+
 const MIN_LEN = 16;
 const MAX_MISMATCH = 2;
 const tolFor = (len) => Math.min(6, Math.max(MAX_MISMATCH, Math.floor((len - STUB_WORDS) / 12)));
@@ -193,12 +198,17 @@ async function layout(read) {
   const cmds = await read(base + 32, sizeofcmds);
   const cdv = new DataView(cmds.buffer, cmds.byteOffset, cmds.byteLength);
   const segments = [];
+  segments.base = base;
   let p = 0;
   for (let i = 0; i < ncmds; i++) {
     const cmd = cdv.getUint32(p, true);
     const size = cdv.getUint32(p + 4, true);
     if (size < 8 || p + size > cmds.length) return null;
-    if (cmd === 0x19) {
+    if (cmd === 0x2) {
+      segments.symtab = [8, 12, 16, 20].map((o) => cdv.getUint32(p + o, true));
+    } else if (cmd === 0x26) {
+      segments.functionStarts = [8, 12].map((o) => cdv.getUint32(p + o, true));
+    } else if (cmd === 0x19) {
       let name = "";
       for (let k = 0; k < 16 && cmds[p + 8 + k] !== 0; k++) name += String.fromCharCode(cmds[p + 8 + k]);
       const vmaddr = Number(cdv.getBigUint64(p + 24, true));
@@ -244,7 +254,169 @@ async function existingCave(read, segments, text, off) {
   return u32(c, 8) === CBZ_X16_PLUS8 && u32(c, 12) === BR_X16;
 }
 
-export async function findHookSites(read, onProgress) {
+const INTEROP_EXPORTS = [
+  "il2cpp_object_get_virtual_method",
+  "il2cpp_image_get_class",
+  "il2cpp_field_static_get_value",
+  "il2cpp_class_from_il2cpp_type",
+  "il2cpp_class_from_name",
+];
+
+async function exportAddresses(read, segments) {
+  const found = new Map();
+  if (!segments.symtab) return found;
+  const [symoff, count, stroff, strsize] = segments.symtab;
+  const table = await read(segments.base + symoff, count * 16);
+  const strings = await read(segments.base + stroff, strsize);
+  const dv = new DataView(table.buffer, table.byteOffset, table.byteLength);
+  const wanted = new Map(INTEROP_EXPORTS.map((n) => ["_" + n, n]));
+  const longest = Math.max(...[...wanted.keys()].map((n) => n.length));
+  for (let i = 0; i < count; i++) {
+    const strx = dv.getUint32(i * 16, true);
+    if (!strx || (table[i * 16 + 4] & 0x0e) !== 0x0e || strings[strx] !== 0x5f) continue;
+    let name = "";
+    for (let k = strx; strings[k] !== 0 && name.length <= longest; k++) name += String.fromCharCode(strings[k]);
+    if (wanted.has(name)) found.set(wanted.get(name), Number(dv.getBigUint64(i * 16 + 8, true)));
+  }
+  return found;
+}
+
+async function functionStarts(read, segments, text) {
+  const starts = [];
+  if (!segments.functionStarts) return starts;
+  const [off, size] = segments.functionStarts;
+  const bytes = await read(segments.base + off, size);
+  let address = text.vmaddr;
+  let delta = 0;
+  let scale = 1;
+  for (const byte of bytes) {
+    delta += (byte & 0x7f) * scale;
+    scale *= 128;
+    if (byte & 0x80) continue;
+    if (!delta) break;
+    address += delta;
+    starts.push(address);
+    delta = 0;
+    scale = 1;
+  }
+  return starts;
+}
+
+async function findInteropTargets(read, segments, text) {
+  const symbols = await exportAddresses(read, segments);
+  const starts = await functionStarts(read, segments, text);
+  const pieces = new Map();
+
+  async function code(va, length) {
+    const off = vaToOff(segments, va);
+    if (off === null) return new Uint8Array(0);
+    const index = Math.floor(off / PIECE);
+    let piece = pieces.get(index);
+    if (!piece) {
+      const from = index * PIECE;
+      const want = Math.min(PIECE + 4096, text.fileoff + text.filesize - from);
+      piece = await read(from, want);
+      pieces.set(index, piece);
+      if (pieces.size > 4) pieces.delete(pieces.keys().next().value);
+    }
+    const at = off - index * PIECE;
+    if (at + length <= piece.length) return piece.subarray(at, at + length);
+    return read(off, length);
+  }
+
+  async function words(va, length) {
+    const bytes = await code(va, length);
+    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    return Array.from({ length: bytes.length >> 2 }, (_, i) => dv.getUint32(i * 4, true));
+  }
+
+  function sizeOf(va) {
+    let low = 0;
+    let high = starts.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (starts[middle] <= va) low = middle + 1;
+      else high = middle;
+    }
+    if (low === 0 || low >= starts.length || starts[low - 1] !== va) return 0;
+    return starts[low] - va;
+  }
+
+  const body = async (va) => (va ? words(va, sizeOf(va)) : []);
+  const branch = (w, at) => at + (((w & 0x3ffffff) << 6) >> 6) * 4;
+  const isB = (w) => w >>> 26 === 5;
+  const isBL = (w) => w >>> 26 === 37;
+
+  async function follow(va) {
+    for (let hop = 0; hop < 8 && va; hop++) {
+      const size = sizeOf(va);
+      if (size === 0 || size > 8) break;
+      const [last] = await words(va + size - 4, 4);
+      if (!isB(last)) break;
+      va = branch(last, va + size - 4);
+    }
+    return va;
+  }
+
+  const exported = async (name) => follow(symbols.get(name) || 0);
+
+  async function firstCall(va) {
+    const w = await body(va);
+    const i = w.findIndex(isBL);
+    return i < 0 ? 0 : follow(branch(w[i], va + i * 4));
+  }
+
+  async function tailCall(va) {
+    const w = await body(va);
+    const found = new Set();
+    w.forEach((word, i) => {
+      if (!isB(word)) return;
+      const to = branch(word, va + i * 4);
+      if (to < va || to >= va + w.length * 4) found.add(to);
+    });
+    return found.size === 1 ? follow([...found][0]) : 0;
+  }
+
+  async function callWithStackX1(va) {
+    const w = await body(va);
+    for (let i = 0; i < w.length; i++) {
+      if (!isBL(w[i])) continue;
+      for (let back = 1; back <= 3 && back <= i; back++) {
+        if ((w[i - back] & 0xffc003ff) >>> 0 === 0x910003e1) return follow(branch(w[i], va + i * 4));
+      }
+    }
+    return 0;
+  }
+
+  async function packingWrapper(callee) {
+    const found = [];
+    for (let n = 0; callee && n + 1 < starts.length; n++) {
+      const start = starts[n];
+      if (starts[n + 1] - start > 64) continue;
+      const w = await words(start, starts[n + 1] - start);
+      if (w.some((x) => (x & 0xffc07fff) >>> 0 === 0xa90007e0)
+          && w.some((x) => (x & 0xffc003ff) >>> 0 === 0xf90003e2)
+          && w.some((x, i) => isBL(x) && branch(x, start + i * 4) === callee)) {
+        found.push(start);
+      }
+    }
+    return found.length === 1 ? found[0] : 0;
+  }
+
+  const virtual = await exported("il2cpp_object_get_virtual_method");
+  const imageClass = await exported("il2cpp_image_get_class");
+  const staticGet = await exported("il2cpp_field_static_get_value");
+  const targets = [
+    ["Il2CppInterop.GenericMethod_GetMethod", await packingWrapper(await firstCall(await tailCall(virtual)))],
+    ["Il2CppInterop.GetTypeInfoFromTypeDefinitionIndex", await tailCall(await tailCall(imageClass))],
+    ["Il2CppInterop.GetFieldDefaultValue", await callWithStackX1(staticGet)],
+    ["Il2CppInterop.Class_FromIl2CppType", await exported("il2cpp_class_from_il2cpp_type")],
+    ["Il2CppInterop.Class_FromName", await exported("il2cpp_class_from_name")],
+  ];
+  return targets.map(([name, va]) => [name, va && sizeOf(va) >= 16 ? vaToOff(segments, va) : null]);
+}
+
+export async function findHookSites(read, onProgress, skip = new Set()) {
   if (new Uint8Array(new Uint32Array([1]).buffer)[0] !== 1) return { status: "unsupported" };
   const segments = await layout(read);
   if (!segments) return { status: "missing" };
@@ -305,8 +477,10 @@ export async function findHookSites(read, onProgress) {
   const applied = [];
   const already = [];
   const problems = [];
+  const sites = [];
   for (let t = 0; t < TARGETS.length; t++) {
     const name = TARGETS[t][0];
+    if (skip.has(name)) continue;
     let found = [];
     for (const h of hits[t]) {
       if (h.pristine || (await existingCave(read, segments, text, h.offset))) found.push(h);
@@ -320,6 +494,19 @@ export async function findHookSites(read, onProgress) {
     if (found.length > 1) { problems.push(name + ": ambiguous"); continue; }
     const hit = found[0];
     if (!hit.pristine) { already.push(name); continue; }
+    sites.push({ name, offset: hit.offset, words: hit.words });
+  }
+
+  for (const [name, offset] of await findInteropTargets(read, segments, text)) {
+    if (skip.has(name)) continue;
+    if (offset === null) { problems.push(name + ": not found"); continue; }
+    if (await existingCave(read, segments, text, offset)) { already.push(name); continue; }
+    const entry = await read(offset, STUB_WORDS * 4);
+    sites.push({ name, offset, words: [u32(entry, 0), u32(entry, 4), u32(entry, 8)] });
+  }
+
+  for (const hit of sites) {
+    const { name } = hit;
     if (!hit.words.every(pcIndependent)) { problems.push(name + ": entry instructions are position dependent"); continue; }
     if (caveVa + CAVE_STRIDE > caveLimit) { problems.push(name + ": no room for a trampoline"); continue; }
     if (slotVa + SLOT_SIZE > slotLimit) { problems.push(name + ": no room for a hook slot"); continue; }
