@@ -264,6 +264,17 @@ static int zsil_wx_handle(arm_thread_state64_t *ss, const arm_neon_state64_t *ns
     memcpy(cpu.v, ns->__v, sizeof(cpu.v));
     if (!zsil_wx_emulate(*(const uint32_t *)(uintptr_t)pc, &cpu, zsil_wx_alias)) {
         gUnhandledInsn = *(const uint32_t *)(uintptr_t)pc;
+        Dl_info image;
+        memset(&image, 0, sizeof(image));
+        const char *name = "JIT code";
+        uint64_t offset = pc;
+        if (dladdr((const void *)(uintptr_t)pc, &image) && image.dli_fname) {
+            const char *slash = strrchr(image.dli_fname, '/');
+            name = slash ? slash + 1 : image.dli_fname;
+            offset = pc - (uint64_t)(uintptr_t)image.dli_fbase;
+        }
+        jit_log(2, "unhandled pool write: insn 0x%08x at %s+0x%llx, target 0x%llx", gUnhandledInsn, name,
+                (unsigned long long)offset, (unsigned long long)far);
         return 0;
     }
     for (int i = 0; i < 29; i++) ss->__x[i] = cpu.x[i];
