@@ -243,6 +243,10 @@ static void LMRunOnAttachedThread(dispatch_block_t work) {
 
 + (void)finishJitCheck {
     gLastJitMessage = nil;
+    NSString *manifest = [[LMJitLogPath() stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"hooksites.txt"];
+    [NSFileManager.defaultManager createDirectoryAtPath:manifest.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+    zsil_detour_prepatch(manifest.fileSystemRepresentation);
+    zsil_jit_detach();
     LMStartHangWatch();
     ZLog(@"[LetheInterp] JIT acquired");
     [gJitPrompt.presentingViewController dismissViewControllerAnimated:YES completion:nil];
@@ -670,12 +674,6 @@ static void LMRunOnAttachedThread(dispatch_block_t work) {
 }
 
 + (BOOL)loadStaticDlls {
-    BOOL loaded = [self loadStaticDllsWithDebugger];
-    zsil_jit_detach();
-    return loaded;
-}
-
-+ (BOOL)loadStaticDllsWithDebugger {
     if (gStaticDllsLoaded) return YES;
     if (!zsil_jit_is_acquired()) {
         ZLog(@"[LetheInterp] JIT not acquired; managed DLLs are paused");

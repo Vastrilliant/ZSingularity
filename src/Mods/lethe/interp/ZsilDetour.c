@@ -10,6 +10,7 @@
 #if defined(__APPLE__) && defined(__aarch64__)
 #include <dlfcn.h>
 #include <libkern/OSCacheControl.h>
+#include <mach-o/dyld.h>
 #include <mach-o/loader.h>
 #include <mach/mach.h>
 #include <mach/vm_region.h>
@@ -552,8 +553,54 @@ static int detour_prepare_locked(void *target, void *replacement, void **outTram
     return 1;
 }
 
+static char gManifestPath[1024];
+static uintptr_t gImageBase;
+static uintptr_t gImageSize;
+static char gImageUuid[33];
+
+static int detour_locate_image(void) {
+    if (gImageBase) return 1;
+    uint32_t count = _dyld_image_count();
+    for (uint32_t i = 0; i < count; i++) {
+        const char *name = _dyld_get_image_name(i);
+        if (!name || !strstr(name, "/UnityFramework.framework/UnityFramework")) continue;
+        const struct mach_header_64 *header = (const struct mach_header_64 *)_dyld_get_image_header(i);
+        const uint8_t *cursor = (const uint8_t *)(header + 1);
+        for (uint32_t c = 0; c < header->ncmds; c++) {
+            const struct load_command *command = (const struct load_command *)cursor;
+            if (command->cmd == LC_UUID) {
+                const struct uuid_command *uuid = (const struct uuid_command *)command;
+                for (int b = 0; b < 16; b++) snprintf(gImageUuid + b * 2, 3, "%02x", uuid->uuid[b]);
+            } else if (command->cmd == LC_SEGMENT_64) {
+                const struct segment_command_64 *segment = (const struct segment_command_64 *)command;
+                if (strcmp(segment->segname, SEG_TEXT) == 0) gImageSize = (uintptr_t)segment->vmsize;
+            }
+            cursor += command->cmdsize;
+        }
+        gImageBase = (uintptr_t)header;
+        return 1;
+    }
+    return 0;
+}
+
+static int detour_defer_locked(ZsilDetourRecord *rec) {
+    uintptr_t offset = (uintptr_t)rec->target - gImageBase;
+    if (!gManifestPath[0] || !gImageBase || offset >= gImageSize) return 0;
+    FILE *file = fopen(gManifestPath, "a");
+    if (!file) return 0;
+    fprintf(file, "%llx\n", (unsigned long long)offset);
+    fclose(file);
+    rec->applied = 1;
+    detour_log(2, "hook at UnityFramework+0x%llx recorded, restart the game to activate it", (unsigned long long)offset);
+    return 1;
+}
+
 static int detour_apply_locked(ZsilDetourRecord *rec) {
     if (rec->stub) {
+        if (!rec->patched && !zsil_jit_can_patch()) {
+            if (rec->applied) return 1;
+            if (detour_defer_locked(rec)) return 1;
+        }
         if (!rec->patched) {
             uint64_t stub = (uint64_t)(uintptr_t)rec->stub;
             uint32_t jump[4] = { 0x58000051u, 0xD61F0220u, (uint32_t)stub, (uint32_t)(stub >> 32) };
@@ -586,7 +633,51 @@ static int detour_apply_locked(ZsilDetourRecord *rec) {
     return 1;
 }
 
+int zsil_detour_prepatch(const char *manifestPath) {
+    if (!manifestPath || strlen(manifestPath) >= sizeof(gManifestPath)) return 0;
+    DETOUR_LOCK();
+    strcpy(gManifestPath, manifestPath);
+    int patched = 0;
+    if (!detour_locate_image()) {
+        detour_log(2, "UnityFramework is not loaded, no hook sites patched");
+        DETOUR_UNLOCK();
+        return 0;
+    }
+    char line[64] = { 0 };
+    FILE *file = fopen(gManifestPath, "r");
+    int current = file && fgets(line, sizeof(line), file) && strncmp(line, gImageUuid, 32) == 0;
+    while (current && zsil_jit_can_patch() && fgets(line, sizeof(line), file)) {
+        uintptr_t offset = (uintptr_t)strtoull(line, NULL, 16);
+        if (!offset || offset >= gImageSize || (offset & 3)) continue;
+        void *target = (void *)(gImageBase + offset);
+        void *trampoline = NULL;
+        if (find_record(target) || !detour_prepare_pool(target, NULL, &trampoline)) continue;
+        ZsilDetourRecord *rec = find_record(target);
+        uint64_t stub = (uint64_t)(uintptr_t)rec->stub;
+        uint32_t jump[4] = { 0x58000051u, 0xD61F0220u, (uint32_t)stub, (uint32_t)(stub >> 32) };
+        if (!detour_patch_code(target, jump, sizeof(jump))) continue;
+        rec->patched = 1;
+        patched++;
+    }
+    if (file) fclose(file);
+    if (!current) {
+        file = fopen(gManifestPath, "w");
+        if (file) {
+            fprintf(file, "%s\n", gImageUuid);
+            fclose(file);
+        }
+    }
+    detour_log(1, "patched %d recorded hook sites", patched);
+    DETOUR_UNLOCK();
+    return patched;
+}
+
 #else
+
+int zsil_detour_prepatch(const char *manifestPath) {
+    (void)manifestPath;
+    return 0;
+}
 
 static int detour_prepare_locked(void *target, void *replacement, void **outTrampoline) {
     (void)target;
