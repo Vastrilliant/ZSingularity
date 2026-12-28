@@ -9,131 +9,89 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;1,500&family=Work+Sans:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
-:root {
-  --bg: #000000;
-  --accent: #f2deff;
-  --accent-soft: #d5c3e0;
-  --text: #ffffff;
-  --text-muted: #d6d6d6;
-  --border: #e4daf0;
-  --glow: rgba(242, 222, 255, 0.25);
-  --err: #ff2b2b;
-  --serif: 'Cormorant Garamond', Georgia, 'Times New Roman', serif;
-  --sans: 'Work Sans', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif;
-}
-* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; border-radius: 0; }
-html { background: var(--bg); }
-body {
-  margin: 0; background: var(--bg); color: var(--text); font-family: var(--sans); line-height: 1.7; overflow-x: hidden;
-  padding-left: env(safe-area-inset-left, 0px); padding-right: env(safe-area-inset-right, 0px);
-  padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px);
-}
-.wrap { max-width: 640px; margin: 0 auto; padding: 72px 24px 90px; opacity: 0; transform: translateY(10px); animation: enter 1s ease 0.1s forwards; }
-@keyframes enter { to { opacity: 1; transform: translateY(0); } }
-header { text-align: center; }
-h1 { font-family: var(--serif); font-weight: 600; font-size: clamp(36px, 8vw, 50px); color: var(--accent); margin: 0; letter-spacing: 0.5px; line-height: 1.15; }
-.tag { font-family: var(--serif); font-style: italic; font-size: 17px; color: var(--text-muted); letter-spacing: 1px; margin: 4px 0 0; }
-.divider { display: flex; align-items: center; justify-content: center; gap: 14px; margin: 44px 0; }
-.divider::before, .divider::after { content: ''; height: 1px; flex: 1; background: var(--text); }
-.divider span { font-size: 15px; letter-spacing: 2px; }
-section { margin: 0 0 8px; }
-h2 { font-weight: 600; font-size: 13px; text-transform: uppercase; letter-spacing: 2.5px; color: var(--accent); text-align: center; margin: 0 0 22px; }
-button, .drop { font-family: var(--sans); outline: none; }
-.btn {
-  appearance: none; -webkit-appearance: none; background: transparent; color: var(--text); border: 1px solid var(--border);
-  font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 2px; padding: 12px 18px; cursor: pointer; transition: all 0.3s ease;
-  width: 100%;
-}
-.btn.big { font-size: 13px; letter-spacing: 2.5px; padding: 14px 32px; }
-.btn:disabled { opacity: 0.3; cursor: default; }
-@media (hover: hover) {
-  .btn:not(:disabled):hover, .drop:hover { background: var(--accent); color: var(--bg); border-color: var(--accent); box-shadow: 0 0 15px var(--glow); }
-}
-.btn:not(:disabled):active { background: var(--accent); color: var(--bg); border-color: var(--accent); box-shadow: 0 0 15px var(--glow); }
-.ver { margin-top: 16px; font-size: 13px; color: var(--accent-soft); font-style: italic; text-align: center; min-height: 22px; }
-.drop {
-  display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 2px;
-  border: 1px solid var(--border); padding: 30px 14px; cursor: pointer; transition: all 0.3s ease; background: transparent;
-}
-.drop strong { font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: 2.5px; color: var(--text); transition: color 0.3s ease; }
-.drop span { color: var(--text-muted); font-size: 12px; letter-spacing: 1px; word-break: break-all; transition: color 0.3s ease; }
-.drop.over { border-color: var(--accent); box-shadow: 0 0 15px var(--glow); }
-.drop.has-file { border-color: var(--accent); }
-.drop.has-file strong { color: var(--accent); }
-@media (hover: hover) { .drop:hover strong, .drop:hover span { color: var(--bg); } }
-input[type=file] { display: none; }
-.opt { display: flex; align-items: center; justify-content: center; gap: 12px; margin-top: 18px; font-size: 12px; text-transform: uppercase; letter-spacing: 2px; font-weight: 600; cursor: pointer; }
-.opt input { appearance: none; -webkit-appearance: none; width: 16px; height: 16px; border: 1px solid var(--border); background: transparent; margin: 0; cursor: pointer; transition: all 0.2s ease; }
-.opt input:checked { background: var(--accent); border-color: var(--accent); box-shadow: 0 0 10px var(--glow); }
-.actions { margin-top: 36px; display: flex; flex-direction: column; gap: 12px; }
-.bar { height: 2px; background: #2a2a2a; margin-top: 4px; }
-.bar > i { display: block; height: 100%; width: 0%; background: var(--accent); box-shadow: 0 0 10px var(--glow); transition: width 0.12s linear; }
-.stage { font-size: 12px; color: var(--accent); letter-spacing: 1.5px; text-transform: uppercase; margin-top: 12px; min-height: 20px; text-align: center; }
-.log { font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text-muted); white-space: pre-wrap; margin-top: 12px; max-height: 320px; overflow: auto; border: 1px solid #2a2a2a; padding: 10px 12px; }
-.log:empty { display: none; }
-.log .e { color: var(--err); } .log .w { color: var(--accent-soft); } .log .k { color: var(--accent); }
-.meta { font-size: 13px; color: var(--accent-soft); text-align: center; word-break: break-all; font-style: italic; margin-bottom: 16px; }
-.note { font-size: 12px; color: var(--text-muted); text-align: center; letter-spacing: 0.5px; margin-top: 16px; line-height: 1.6; }
-.hidden { display: none !important; }
-.fail .stage { color: var(--err); }
-.done .bar { display: none; }
-.row { display: flex; gap: 12px; margin-top: 18px; align-items: stretch; }
-.row .pop { position: relative; flex: 1 1 0; min-width: 0; }
-.row .pop .btn { padding: 13px 4px; font-size: 11px; letter-spacing: 1.4px; white-space: nowrap; }
-.row .inject { flex: 1.25 1 0; min-width: 0; padding: 13px 4px; font-size: 11px; letter-spacing: 1.4px; white-space: nowrap; }
-.row .btn.open { background: var(--accent); color: var(--bg); border-color: var(--accent); box-shadow: 0 0 15px var(--glow); }
-.menu { position: absolute; left: 0; top: calc(100% + 6px); min-width: 100%; width: max-content; max-width: 78vw; max-height: 244px; overflow-y: auto; background: #000; border: 1px solid var(--accent); box-shadow: 0 0 15px var(--glow); z-index: 20; }
-.menu button { display: block; width: 100%; text-align: left; background: transparent; color: var(--text); border: 0; border-bottom: 1px solid #2a2a2a; padding: 12px 14px; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 2px; cursor: pointer; transition: all 0.2s ease; white-space: nowrap; }
-.menu button:last-child { border-bottom: 0; }
-.menu button.sel { color: var(--accent); }
-.menu button:disabled { opacity: 0.3; cursor: default; }
-@media (hover: hover) { .menu button:not(:disabled):hover { background: var(--accent); color: var(--bg); } }
-.menu button:not(:disabled):active { background: var(--accent); color: var(--bg); }
-@media (max-width: 380px) { .row { flex-wrap: wrap; } .row .inject { flex: 1 1 100%; } }
+:root { --bg: #000; --accent: #f2deff; --soft: #d5c3e0; --text: #fff; --muted: #d6d6d6; --line: #2e2933; --glow: rgba(242,222,255,.25); --err: #ff2b2b;
+  --serif: 'Cormorant Garamond', Georgia, serif; --sans: 'Work Sans', -apple-system, sans-serif; }
+* { box-sizing: border-box; border-radius: 0; -webkit-tap-highlight-color: transparent; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.6 var(--sans); padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+.wrap { max-width: 600px; margin: 0 auto; padding: 56px 22px 80px; }
+h1 { font: 600 clamp(48px, 14vw, 84px)/.95 var(--serif); color: var(--accent); margin: 0; }
+.tag { font: italic 19px var(--serif); color: var(--soft); margin: 10px 0 40px; }
+section { border-top: 1px solid var(--text); padding: 18px 0 36px; }
+h2 { font: 600 28px/1.2 var(--serif); color: var(--accent); margin: 0 0 16px; }
+.drop { display: block; position: relative; padding: 36px 20px; text-align: center; cursor: pointer; word-break: break-all; }
+.drop::before, .drop::after { content: ''; position: absolute; width: 28px; height: 28px; border: 2px solid var(--accent); transition: width .2s, height .2s; }
+.drop::before { top: 0; left: 0; border-width: 2px 0 0 2px; }
+.drop::after { bottom: 0; right: 0; border-width: 0 2px 2px 0; }
+.drop.over::before, .drop.over::after, .drop.has-file::before, .drop.has-file::after, .drop:focus-within::before, .drop:focus-within::after { width: 100%; height: 100%; }
+.drop strong { font: 600 24px var(--serif); }
+input[type=file] { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.row { display: flex; gap: 12px; margin-top: 18px; }
+.row > * { flex: 1; min-width: 0; }
+select, .btn { font: 600 14px var(--sans); background: var(--bg); color: var(--text); border: 1px solid var(--soft); padding: 13px 14px; min-height: 48px; cursor: pointer; }
+.btn { width: 100%; }
+.btn.main { background: var(--accent); border-color: var(--accent); color: var(--bg); margin-top: 12px; box-shadow: 0 0 15px var(--glow); }
+.btn:disabled, select:disabled { opacity: .35; cursor: default; box-shadow: none; }
+.btn.adv { border: 0; text-align: left; padding: 0; color: var(--accent); font: italic 19px var(--serif); }
+.btn.adv::after { content: ' +'; }
+.btn.adv[aria-expanded=true]::after { content: ' \2212'; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+fieldset { border: 0; border-left: 1px solid var(--soft); margin: 22px 0 0; padding: 0 0 0 16px; min-width: 0; }
+legend { font: 600 21px var(--serif); float: left; width: 100%; padding: 0; }
+.opt { clear: both; display: flex; gap: 12px; align-items: flex-start; padding: 9px 0; cursor: pointer; overflow-wrap: anywhere; }
+.opt input { flex: none; width: 18px; height: 18px; margin: 3px 0 0; accent-color: var(--accent); }
+.opt small { display: block; color: var(--soft); font-size: 12px; }
+details { margin-left: 30px; clear: both; } summary { cursor: pointer; color: var(--soft); padding: 6px 0; }
+.ver, .meta { color: var(--soft); font-style: italic; margin: 12px 0 0; min-height: 22px; word-break: break-word; }
+.bar { height: 2px; background: var(--line); } .bar > i { display: block; height: 100%; width: 0; background: var(--accent); box-shadow: 0 0 10px var(--glow); }
+.stage { color: var(--accent); margin-top: 10px; } .fail .stage { color: var(--err); }
+.log { font: 12px/1.6 ui-monospace, Menlo, monospace; color: var(--muted); white-space: pre-wrap; overflow: auto; max-height: 320px; margin-top: 12px; border: 1px solid var(--line); padding: 10px 12px; }
+.log:empty, .hidden { display: none !important; } .log .e { color: var(--err); } .log .w { color: var(--soft); } .log .k { color: var(--accent); }
 </style>
 </head>
 <body>
-<div class="wrap">
-  <header>
-    <h1>ZSingularity</h1>
-    <p class="tag">on-device injector</p>
-  </header>
-
-  <div class="divider"><span>§</span></div>
-
-  <section>
-    <label class="drop" id="drop">
-      <strong id="pickTitle">「 Import binary 」</strong>
-      <input type="file" id="file">
-    </label>
-    <div class="row">
-      <div class="pop"><button type="button" class="btn" id="channelBtn">「 Channel 」</button></div>
-      <div class="pop hidden" id="versionPop"><button type="button" class="btn" id="versionBtn">「 Version 」</button></div>
-      <button class="btn inject" id="go" disabled>「 Inject 」</button>
-    </div>
-    <div class="ver" id="ver">Loading…</div>
-  </section>
-
-  <section id="progressCard" class="hidden">
-    <div class="divider"><span>§</span></div>
-    <h2>Progress</h2>
-    <div class="bar"><i id="barFill"></i></div>
-    <div class="stage" id="stage"></div>
-    <div class="log" id="log"></div>
-  </section>
-
-  <section id="result" class="hidden">
-    <div class="divider"><span>§</span></div>
-    <h2>Finished</h2>
-    <div class="meta" id="outMeta"></div>
-    <div class="actions" style="margin-top:0">
-      <button class="btn big" id="dl">「 Save IPA 」</button>
-    </div>
-  </section>
+<main class="wrap">
+<h1>ZSingularity</h1>
+<p class="tag">on-device injector</p>
+<section>
+<label class="drop" id="drop"><strong id="pickTitle">Import binary</strong><input type="file" id="file"></label>
+<div class="row"><select id="channel" aria-label="Channel"><option value="release">Release</option><option value="nightly">Nightly</option></select><select id="version" aria-label="Version"></select></div>
+<button class="btn main" id="go" disabled>Inject</button>
+<div class="ver" id="ver">Loading…</div>
+</section>
+<section>
+<button type="button" class="btn adv" id="advBtn" aria-expanded="false" aria-controls="adv">Advanced configuration</button>
+<div id="adv" class="hidden">
+<fieldset><legend>Binary patches</legend>
+<label class="opt"><input type="checkbox" checked data-k="injectDylib"><span>Load the tweak<small>Adds the dylib and its load command</small></span></label>
+<label class="opt"><input type="checkbox" checked data-k="patchIap"><span>Purchase popup<small>Suppresses the launch purchase error</small></span></label>
+<label class="opt"><input type="checkbox" checked data-k="patchLocalize"><span>Custom localization<small>Enables the Custom Localize Manager</small></span></label>
+<label class="opt"><input type="checkbox" checked data-k="patchHooks"><span>Event hook sites<small>Turn off to patch at runtime under JIT</small></span></label>
+<details><summary>Choose individual hooks</summary><div id="hookList"></div></details>
+</fieldset>
+<fieldset class="ipa"><legend>App extensions</legend>
+<label class="opt"><input type="checkbox" checked data-k="embedAppex"><span>ZSRamDonor.appex<small>Memory donor used by RamBypass</small></span></label>
+</fieldset>
+<fieldset class="ipa"><legend>Info.plist items</legend>
+<label class="opt"><input type="checkbox" checked data-plist="CADisableMinimumFrameDuration"><span>High frame rate<small>CADisableMinimumFrameDuration</small></span></label>
+<label class="opt"><input type="checkbox" checked data-plist="CADisableMinimumFrameDurationOnPhone"><span>High frame rate on iPhone<small>CADisableMinimumFrameDurationOnPhone</small></span></label>
+<label class="opt"><input type="checkbox" checked data-plist="LSSupportsGameMode"><span>Game Mode<small>LSSupportsGameMode</small></span></label>
+<label class="opt"><input type="checkbox" checked data-plist="LSSupportsOpeningDocumentsInPlace"><span>Open documents in place<small>LSSupportsOpeningDocumentsInPlace</small></span></label>
+<label class="opt"><input type="checkbox" checked data-plist="UIFileSharingEnabled"><span>File sharing<small>UIFileSharingEnabled</small></span></label>
+<label class="opt"><input type="checkbox" checked data-plist="NSLocationWhenInUseUsageDescription"><span>Location prompt, while in use<small>NSLocationWhenInUseUsageDescription</small></span></label>
+<label class="opt"><input type="checkbox" checked data-plist="NSLocationAlwaysAndWhenInUseUsageDescription"><span>Location prompt, always<small>NSLocationAlwaysAndWhenInUseUsageDescription</small></span></label>
+<label class="opt"><input type="checkbox" checked data-plist="UIBackgroundModes"><span>Background location, replaces existing modes<small>UIBackgroundModes</small></span></label>
+<label class="opt"><input type="checkbox" checked data-plist="ZSInjectionSignature"><span>Injector signature, read by the tweak<small>ZSInjectionSignature</small></span></label>
+</fieldset>
+<p class="ver">Unchecked items are skipped, not removed. Start from an unpatched IPA.</p>
 </div>
+</section>
+<section id="progressCard" class="hidden"><h2>Progress</h2><div class="bar"><i id="barFill"></i></div><div class="stage" id="stage" role="status"></div><div class="log" id="log"></div></section>
+<section id="result" class="hidden"><h2>Finished</h2><div class="meta" id="outMeta"></div><button class="btn main" id="dl">Save IPA</button></section>
+</main>
 
 <script type="module">
 import { inject, patchBinary, sniffMachO } from "./js/inject.js";
+import { HOOK_NAMES } from "./js/hooks.js";
 
 const $ = (id) => document.getElementById(id);
 const state = {
@@ -174,11 +132,18 @@ function refresh() {
   if (m) $("ver").textContent = name + " \u00b7 " + m.version + (m.build ? " \u00b7 build " + m.build : "");
   else if (!state.versions.length && !state.nightly) $("ver").textContent = "No builds are published on this site yet.";
   else $("ver").textContent = "Loading\u2026";
-  $("versionPop").classList.toggle("hidden", !(state.channel === "release" && state.versions.length));
-  $("channelBtn").disabled = state.busy;
-  $("versionBtn").disabled = state.busy;
+  const ch = $("channel"), ver = $("version");
+  if (ver.length !== state.versions.length) ver.replaceChildren(...state.versions.map((v) => new Option(v, v)));
+  ch.options[0].disabled = !state.versions.length;
+  ch.options[1].disabled = !state.nightly;
+  ch.value = state.channel;
+  if (state.version) ver.value = state.version;
+  ver.classList.toggle("hidden", !(state.channel === "release" && state.versions.length));
+  ch.disabled = ver.disabled = state.busy;
+  for (const f of document.querySelectorAll("fieldset")) f.disabled = state.busy;
+  for (const f of document.querySelectorAll(".ipa")) f.classList.toggle("hidden", state.kind === "macho");
   $("go").disabled = !(state.file && state.kind && (state.kind === "macho" || m)) || state.busy;
-  $("go").textContent = state.kind === "macho" ? "\u300c Patch \u300d" : "\u300c Inject \u300d";
+  $("go").textContent = state.kind === "macho" ? "Patch" : "Inject";
 }
 
 async function fetchJson(path) {
@@ -205,59 +170,47 @@ async function loadAll() {
   refresh();
 }
 
-let openMenu = null;
-
-function closeMenu() {
-  if (!openMenu) return;
-  openMenu.el.remove();
-  openMenu.btn.classList.remove("open");
-  openMenu = null;
+for (const name of HOOK_NAMES) {
+  const label = document.createElement("label");
+  label.className = "opt";
+  const box = Object.assign(document.createElement("input"), { type: "checkbox", checked: true });
+  box.dataset.hook = name;
+  label.append(box, name);
+  $("hookList").appendChild(label);
 }
-
-function showMenu(btn, items, selected, onPick) {
-  if (openMenu && openMenu.btn === btn) { closeMenu(); return; }
-  closeMenu();
-  const el = document.createElement("div");
-  el.className = "menu";
-  for (const it of items) {
-    const b = document.createElement("button");
-    b.type = "button";
-    b.textContent = (it.value === selected ? "\u00a7 " : "") + it.label;
-    if (it.value === selected) b.className = "sel";
-    b.disabled = !!it.disabled;
-    b.addEventListener("click", () => { closeMenu(); onPick(it.value); });
-    el.appendChild(b);
-  }
-  btn.parentElement.appendChild(el);
-  btn.classList.add("open");
-  openMenu = { el, btn };
-}
-
-document.addEventListener("pointerdown", (e) => {
-  if (openMenu && !openMenu.el.contains(e.target) && !openMenu.btn.contains(e.target)) closeMenu();
+const hookBoxes = [...document.querySelectorAll("[data-hook]")];
+const master = document.querySelector('[data-k="patchHooks"]');
+master.addEventListener("change", () => { for (const b of hookBoxes) b.checked = master.checked; });
+$("hookList").addEventListener("change", () => {
+  const n = hookBoxes.filter((b) => b.checked).length;
+  master.checked = n > 0;
+  master.indeterminate = n > 0 && n < hookBoxes.length;
 });
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeMenu(); });
-
-$("channelBtn").addEventListener("click", () => {
-  showMenu($("channelBtn"), [
-    { value: "release", label: "Release", disabled: !state.versions.length },
-    { value: "nightly", label: "Nightly", disabled: !state.nightly },
-  ], state.channel, (v) => { state.channel = v; refresh(); });
+$("advBtn").addEventListener("click", () => {
+  const hidden = $("adv").classList.toggle("hidden");
+  $("advBtn").setAttribute("aria-expanded", String(!hidden));
 });
 
-$("versionBtn").addEventListener("click", () => {
-  showMenu($("versionBtn"), state.versions.map((v) => ({ value: v, label: v })), state.version, async (v) => {
-    state.version = v;
-    refresh();
-    try { await ensureManifest(v); } catch (e) { $("ver").textContent = "Could not load " + v; return; }
-    refresh();
-  });
+function config() {
+  const cfg = {};
+  for (const b of document.querySelectorAll("[data-k]")) cfg[b.dataset.k] = b.checked;
+  cfg.skipPlist = [...document.querySelectorAll("[data-plist]")].filter((b) => !b.checked).map((b) => b.dataset.plist);
+  cfg.skipHooks = hookBoxes.filter((b) => !b.checked).map((b) => b.dataset.hook);
+  return cfg;
+}
+
+$("channel").addEventListener("change", (e) => { state.channel = e.target.value; refresh(); });
+$("version").addEventListener("change", async (e) => {
+  const v = state.version = e.target.value;
+  refresh();
+  try { await ensureManifest(v); } catch (err) { $("ver").textContent = "Could not load " + v; return; }
+  refresh();
 });
 
 async function setFile(f) {
   state.file = f || null;
   state.kind = null;
-  $("pickTitle").textContent = f ? f.name : "\u300c Import binary \u300d";
+  $("pickTitle").textContent = f ? f.name : "Import binary";
   $("drop").classList.toggle("has-file", !!f);
   refresh();
   if (!f) return;
@@ -265,7 +218,7 @@ async function setFile(f) {
   try { macho = await sniffMachO(f); } catch (e) {}
   if (state.file !== f) return;
   state.kind = macho ? "macho" : "ipa";
-  $("dl").textContent = macho ? "\u300c Save Binary \u300d" : "\u300c Save IPA \u300d";
+  $("dl").textContent = macho ? "Save binary" : "Save IPA";
   refresh();
 }
 
@@ -318,7 +271,6 @@ function reset() {
 const STAGE_SPAN = { "Reading IPA": [0, 0.05], "Patching Info.plist": [0.05, 0.08], "Patching executable": [0.08, 0.4], "Patching framework": [0.4, 0.7], "Patching binary": [0, 1], "Writing IPA": [0.7, 1], Done: [1, 1] };
 
 async function runBinary() {
-  closeMenu();
   reset();
   state.busy = true;
   refresh();
@@ -328,6 +280,7 @@ async function runBinary() {
     log("Input: " + state.file.name + " \u00b7 " + fmtSize(state.file.size) + " (" + state.file.size + " bytes) \u00b7 Mach-O binary, patching only (no dylib injection)");
     let lastStage = "";
     const res = await patchBinary(state.file, {
+      ...config(),
       onLog: (msg, cls) => log("  " + msg, cls),
       onProgress(stage, f) {
         const [a, b] = STAGE_SPAN[stage] || [0, 1];
@@ -338,7 +291,7 @@ async function runBinary() {
     for (const w of res.warnings) log(w, "w");
     if (!res.blob) {
       $("stage").textContent = "Nothing to change";
-      log("All patches were already present, so there is nothing to save.", "k");
+      log("No changes were made, so there is nothing to save.", "k");
       $("progressCard").classList.add("done");
       return;
     }
@@ -365,11 +318,11 @@ $("go").addEventListener("click", async () => {
   if (state.kind === "macho" && state.file) { await runBinary(); return; }
   const m = current();
   if (!m || !state.file) return;
-  closeMenu();
   reset();
   state.busy = true;
   refresh();
   const base = basePath();
+  const cfg = config();
   let lock = null;
   try { lock = await navigator.wakeLock?.request("screen"); } catch (e) {}
   const t0 = performance.now();
@@ -381,19 +334,21 @@ $("go").addEventListener("click", async () => {
     log("Input: " + state.file.name + " \u00b7 " + fmtSize(state.file.size) + " (" + state.file.size + " bytes) \u00b7 type " + (state.file.type || "unknown"));
     log("Channel: " + state.channel + " \u00b7 base " + base);
     log("Manifest: " + JSON.stringify(m));
+    log("Configuration: " + JSON.stringify(cfg));
     log("Fetching " + m.dylib.file + " (" + m.version + (m.build ? ", build " + m.build : "") + ")");
     const dylib = new Uint8Array(await fetchVerified(base + m.dylib.file, m.dylib.sha256));
     let appex = null;
-    if (m.appex) {
+    if (m.appex && cfg.embedAppex) {
       appex = new Blob([await fetchVerified(base + m.appex.file, m.appex.sha256)]);
       log("Fetched " + m.appex.file + " (" + fmtSize(appex.size) + ")");
-    } else log("No extension in this build, skipping embed");
+    } else log("Extension not embedded");
     log("Checksums OK", "k");
     log("Payload dylib: " + fmtSize(dylib.length) + " (" + dylib.length + " bytes)");
     let lastStage = "";
     let stageT = performance.now();
     let lastPct = -1;
     const res = await inject(state.file, { dylib, appex }, {
+      ...cfg,
       onLog: (msg, cls) => log("  " + msg, cls),
       onProgress(stage, f) {
         const [a, b] = STAGE_SPAN[stage] || [0, 1];

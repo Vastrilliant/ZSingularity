@@ -64,18 +64,19 @@ export async function inject(ipa, payload, opts = {}) {
   if (!gameVersion) throw new Error("CFBundleShortVersionString is missing from the game's Info.plist.");
   if (!appId || !exeName) throw new Error("CFBundleIdentifier or CFBundleExecutable is missing from Info.plist.");
   log("Bundle: id " + appId + " \u00b7 executable " + exeName + " \u00b7 version " + gameVersion + " \u00b7 build " + root.get("CFBundleVersion") + " \u00b7 min iOS " + root.get("MinimumOSVersion"));
-  for (const k of TRUE_KEYS) {
-    log("Info.plist " + k + ": " + JSON.stringify(root.get(k)) + " -> true");
-    root.set(k, true);
-  }
-  for (const k of LOCATION_KEYS) {
-    log("Info.plist " + k + ": " + (root.get(k) === undefined ? "(unset)" : "(was set)") + " -> set");
-    root.set(k, LOCATION_TEXT);
-  }
-  log("Info.plist " + SIGNATURE_KEY + ": " + JSON.stringify(root.get(SIGNATURE_KEY)) + " -> " + SIGNATURE_VALUE);
-  root.set(SIGNATURE_KEY, SIGNATURE_VALUE);
-  log("Info.plist UIBackgroundModes: " + JSON.stringify(root.get("UIBackgroundModes")) + " -> [\"location\"]");
-  root.set("UIBackgroundModes", ["location"]);
+  const skipPlist = new Set(opts.skipPlist || []);
+  const injectDylib = opts.injectDylib !== false;
+  let plistChanged = false;
+  const setKey = (k, v) => {
+    if (skipPlist.has(k)) { log("Info.plist " + k + ": left as is"); return; }
+    log("Info.plist " + k + ": " + JSON.stringify(root.get(k)) + " -> " + JSON.stringify(v));
+    root.set(k, v);
+    plistChanged = true;
+  };
+  for (const k of TRUE_KEYS) setKey(k, true);
+  for (const k of LOCATION_KEYS) setKey(k, LOCATION_TEXT);
+  setKey(SIGNATURE_KEY, SIGNATURE_VALUE);
+  setKey("UIBackgroundModes", ["location"]);
   const plistBytes = serializePlist(root, parsed.format);
   log("Info.plist re-serialized: " + plistBytes.length + " bytes");
 
@@ -91,6 +92,7 @@ export async function inject(ipa, payload, opts = {}) {
     const { start, end } = await dataRange(ipa, exeEntry);
     const src = ipa.slice(start, end);
     machInfo = await patchMachO(async (o, l) => new Uint8Array(await src.slice(o, o + l).arrayBuffer()), DYLIB_REF);
+    if (!injectDylib) machInfo.patches = [];
     logMach(machInfo, log);
     checkMach(machInfo, warnings);
     if (machInfo.patches.length) {
@@ -118,6 +120,7 @@ export async function inject(ipa, payload, opts = {}) {
     log("Inflated executable: " + chunks.length + " chunks, " + got + " bytes");
     const buf = new ChunkedBuffer(chunks);
     machInfo = await patchMachO(async (o, l) => buf.read(o, l), DYLIB_REF);
+    if (!injectDylib) machInfo.patches = [];
     logMach(machInfo, log);
     checkMach(machInfo, warnings);
     if (machInfo.patches.length) {
@@ -142,7 +145,7 @@ export async function inject(ipa, payload, opts = {}) {
   const finders = [];
   if (opts.patchIap !== false) finders.push({ id: "iap", find: findIapSite });
   if (opts.patchLocalize !== false) finders.push({ id: "localize", find: findLocalizeSite });
-  if (opts.patchHooks !== false) finders.push({ id: "hooks", find: findHookSites });
+  if (opts.patchHooks !== false) finders.push({ id: "hooks", find: (read, report) => findHookSites(read, report, new Set(opts.skipHooks)) });
   if (finders.length) {
     const fwEntry = zip.entries.find((e) => e.name === appDir + UNITY_FRAMEWORK);
     if (!fwEntry) {
@@ -188,7 +191,7 @@ export async function inject(ipa, payload, opts = {}) {
   const dylibDest = appDir + "/Frameworks/" + DYLIB_NAME;
   const dropped = { dylib: 0, signature: 0, plugin: 0 };
   const drop = (e) => {
-    if (e.name === dylibDest) { dropped.dylib++; log("Dropping existing " + e.name); return true; }
+    if (injectDylib && e.name === dylibDest) { dropped.dylib++; log("Dropping existing " + e.name); return true; }
     if (e.name.startsWith(appDir + "/_CodeSignature/")) { dropped.signature++; return true; }
     for (const ax of appexes) {
       if (e.name.startsWith(appDir + "/PlugIns/" + ax.bundleDir + "/")) { dropped.plugin++; return true; }
@@ -204,16 +207,18 @@ export async function inject(ipa, payload, opts = {}) {
   for (const e of sorted) {
     i++;
     if (drop(e)) continue;
-    if (e === plistEntry) { w.addStored(e.name, plistBytes, crc32(0, plistBytes), metaOf(e)); log("Wrote patched " + e.name); }
+    if (e === plistEntry && plistChanged) { w.addStored(e.name, plistBytes, crc32(0, plistBytes), metaOf(e)); log("Wrote patched " + e.name); }
     else if (e === exeEntry && exeBlob) { w.addStored(e.name, exeBlob, exeCrc, metaOf(e)); log("Wrote patched " + e.name); }
     else if (fw && e === fw.entry) { w.addStored(e.name, fw.blob, fw.crc, metaOf(e)); log("Wrote patched " + e.name); }
     else { w.copyVerbatim(ipa, e); copied++; }
     if (i % 256 === 0) progress("Writing IPA", i / sorted.length);
   }
   log("Copied " + copied + " entries verbatim; dropped " + dropped.signature + " signature files, " + dropped.plugin + " stale plugin files, " + dropped.dylib + " existing dylib");
-  const dylibCrc = crc32(0, payload.dylib);
-  w.addStored(dylibDest, payload.dylib, dylibCrc, { extAttr: unixAttr(0o755) });
-  log("Wrote " + dylibDest + " (" + payload.dylib.length + " bytes, crc32 " + (dylibCrc >>> 0).toString(16).padStart(8, "0") + ", mode 755)");
+  if (injectDylib) {
+    const dylibCrc = crc32(0, payload.dylib);
+    w.addStored(dylibDest, payload.dylib, dylibCrc, { extAttr: unixAttr(0o755) });
+    log("Wrote " + dylibDest + " (" + payload.dylib.length + " bytes, crc32 " + (dylibCrc >>> 0).toString(16).padStart(8, "0") + ", mode 755)");
+  }
   for (const ax of appexes) {
     for (const ae of ax.list) {
       const dest = appDir + "/PlugIns/" + ae.name;
@@ -313,7 +318,7 @@ export async function patchBinary(file, opts = {}) {
   const finders = [];
   if (opts.patchIap !== false) finders.push({ id: "iap", find: findIapSite });
   if (opts.patchLocalize !== false) finders.push({ id: "localize", find: findLocalizeSite });
-  if (opts.patchHooks !== false) finders.push({ id: "hooks", find: findHookSites });
+  if (opts.patchHooks !== false) finders.push({ id: "hooks", find: (read, report) => findHookSites(read, report, new Set(opts.skipHooks)) });
   progress("Patching binary", 0);
   const r = await patchRawFile(file, finders, { progress, log });
   const status = {};

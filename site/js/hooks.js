@@ -93,6 +93,11 @@ const TARGETS = [
     "528000283938da88f9405a60b4001e4052800001d2800002956d04d5f9403260"],
 ];
 
+export const HOOK_NAMES = [
+  ...TARGETS.map(([name]) => name),
+  ...["GenericMethod_GetMethod", "GetTypeInfoFromTypeDefinitionIndex", "GetFieldDefaultValue", "Class_FromIl2CppType", "Class_FromName"].map((n) => "Il2CppInterop." + n),
+];
+
 const MIN_LEN = 16;
 const MAX_MISMATCH = 2;
 const tolFor = (len) => Math.min(6, Math.max(MAX_MISMATCH, Math.floor((len - STUB_WORDS) / 12)));
@@ -411,7 +416,7 @@ async function findInteropTargets(read, segments, text) {
   return targets.map(([name, va]) => [name, va && sizeOf(va) >= 16 ? vaToOff(segments, va) : null]);
 }
 
-export async function findHookSites(read, onProgress) {
+export async function findHookSites(read, onProgress, skip = new Set()) {
   if (new Uint8Array(new Uint32Array([1]).buffer)[0] !== 1) return { status: "unsupported" };
   const segments = await layout(read);
   if (!segments) return { status: "missing" };
@@ -475,6 +480,7 @@ export async function findHookSites(read, onProgress) {
   const sites = [];
   for (let t = 0; t < TARGETS.length; t++) {
     const name = TARGETS[t][0];
+    if (skip.has(name)) continue;
     let found = [];
     for (const h of hits[t]) {
       if (h.pristine || (await existingCave(read, segments, text, h.offset))) found.push(h);
@@ -492,6 +498,7 @@ export async function findHookSites(read, onProgress) {
   }
 
   for (const [name, offset] of await findInteropTargets(read, segments, text)) {
+    if (skip.has(name)) continue;
     if (offset === null) { problems.push(name + ": not found"); continue; }
     if (await existingCave(read, segments, text, offset)) { already.push(name); continue; }
     const entry = await read(offset, STUB_WORDS * 4);
