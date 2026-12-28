@@ -120,6 +120,7 @@ namespace ZsilBootstrap
                 }
                 int loaded = InstallResolver(interopDir);
                 Console.WriteLine("[ZsilBootstrap] preloaded " + loaded + " interop assemblies");
+                Console.WriteLine("[ZsilBootstrap] installing module shim");
                 try
                 {
                     ZsilModuleShim.Install();
@@ -128,6 +129,7 @@ namespace ZsilBootstrap
                 {
                     Console.WriteLine("[ZsilBootstrap] module shim failed: " + ex);
                 }
+                Console.WriteLine("[ZsilBootstrap] starting Il2CppInterop");
                 try
                 {
                     bool started = InitializeIl2CppInterop(unityVersion);
