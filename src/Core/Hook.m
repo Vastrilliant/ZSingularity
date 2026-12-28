@@ -59,6 +59,37 @@ BOOL zs_hook_swizzle_instance(Class cls, SEL selector, IMP replacement, IMP *ori
     return YES;
 }
 
+#define ZS_HOOK_SLOT_MAX 64
+
+static struct {
+    void **slot;
+    const void *replacement;
+} g_methodSlots[ZS_HOOK_SLOT_MAX];
+static size_t g_methodSlotCount;
+
+static void zs_hook_remember_slot(void **slot, const void *replacement) {
+    os_unfair_lock_lock(&g_hookLock);
+    if (g_methodSlotCount < ZS_HOOK_SLOT_MAX) {
+        g_methodSlots[g_methodSlotCount].slot = slot;
+        g_methodSlots[g_methodSlotCount].replacement = replacement;
+        g_methodSlotCount++;
+    }
+    os_unfair_lock_unlock(&g_hookLock);
+}
+
+void **zs_hook_il2cpp_slot(const void *replacement) {
+    void **slot = NULL;
+    os_unfair_lock_lock(&g_hookLock);
+    for (size_t i = 0; i < g_methodSlotCount; i++) {
+        if (g_methodSlots[i].replacement == replacement) {
+            slot = g_methodSlots[i].slot;
+            break;
+        }
+    }
+    os_unfair_lock_unlock(&g_hookLock);
+    return slot;
+}
+
 BOOL zs_hook_il2cpp_method(const void *method, void *replacement, void **original) {
     if (!method || !replacement) return NO;
     void **slot = (void **)method;
@@ -71,6 +102,7 @@ BOOL zs_hook_il2cpp_method(const void *method, void *replacement, void **origina
     }
     if (original) *original = previous;
     __atomic_store_n(slot, replacement, __ATOMIC_RELEASE);
+    zs_hook_remember_slot(slot, replacement);
     return YES;
 }
 

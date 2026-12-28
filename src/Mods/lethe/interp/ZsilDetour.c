@@ -32,7 +32,11 @@ typedef struct ZsilDetourRecord {
     uint8_t *stub;
     uint8_t *stubWritable;
     int patched;
+    int deferred;
+    void *restore;
 } ZsilDetourRecord;
+
+void **zs_hook_il2cpp_slot(const void *replacement);
 
 static ZsilDetourRecord *gRecords;
 static ZsilDetourLogFn gLogger;
@@ -508,9 +512,25 @@ static int detour_prepare_site(void *target, void *replacement, uintptr_t cave, 
     return 1;
 }
 
+static int detour_prepare_own_hook(void *target, void *replacement, void **slot, void **outTrampoline) {
+    ZsilDetourRecord *rec = (ZsilDetourRecord *)calloc(1, sizeof(ZsilDetourRecord));
+    if (!rec) return 0;
+    rec->target = target;
+    rec->replacement = replacement;
+    rec->slot = slot;
+    rec->trampoline = target;
+    rec->restore = target;
+    rec->next = gRecords;
+    gRecords = rec;
+    *outTrampoline = target;
+    detour_log(1, "prepared chained hook %p -> %p (slot %p)", target, replacement, (void *)slot);
+    return 1;
+}
+
 static int detour_prepare_locked(void *target, void *replacement, void **outTrampoline) {
     uintptr_t cave = 0;
-    void **slot = NULL;
+    void **slot = zs_hook_il2cpp_slot(target);
+    if (slot) return detour_prepare_own_hook(target, replacement, slot, outTrampoline);
     if (a64_patched_site((uintptr_t)target, &cave, &slot)) {
         return detour_prepare_site(target, replacement, cave, slot, outTrampoline);
     }
@@ -607,9 +627,14 @@ static int detour_defer_locked(ZsilDetourRecord *rec) {
     return 1;
 }
 
+static int detour_is_interop_site(void *target);
+
 static int detour_apply_locked(ZsilDetourRecord *rec) {
     if (rec->stub) {
-        if (!rec->patched && !zsil_jit_can_patch() && detour_defer_locked(rec)) return 0;
+        if (!rec->patched && !zsil_jit_can_patch()) {
+            if (!rec->deferred) rec->deferred = detour_defer_locked(rec);
+            if (rec->deferred) return !detour_is_interop_site(rec->target);
+        }
         if (!rec->patched) {
             uint64_t stub = (uint64_t)(uintptr_t)rec->stub;
             uint32_t jump[4] = { 0x58000051u, 0xD61F0220u, (uint32_t)stub, (uint32_t)(stub >> 32) };
@@ -649,6 +674,13 @@ static const char *const kInteropHookSites[] = {
     "Class_FromIl2CppType",
     "Class_FromName",
 };
+
+static int detour_is_interop_site(void *target) {
+    for (size_t i = 0; i < sizeof(kInteropHookSites) / sizeof(kInteropHookSites[0]); i++) {
+        if (il2cpp_locate_locked(kInteropHookSites[i]) == target) return 1;
+    }
+    return 0;
+}
 
 static int detour_prepatch_site_locked(void *target) {
     void *trampoline = NULL;
@@ -752,7 +784,7 @@ int zsil_detour_remove(void *target) {
     if (rec && rec->applied) {
 #if defined(__APPLE__) && defined(__aarch64__)
         if (rec->slot) {
-            __atomic_store_n(rec->slot, (void *)0, __ATOMIC_RELEASE);
+            __atomic_store_n(rec->slot, rec->restore, __ATOMIC_RELEASE);
             ok = 1;
         } else if (rec->stub) {
             __atomic_store_n((uint64_t *)(rec->stubWritable + 8), (uint64_t)(uintptr_t)rec->trampoline, __ATOMIC_RELEASE);
