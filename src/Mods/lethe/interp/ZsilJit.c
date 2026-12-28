@@ -334,6 +334,12 @@ static void *zsil_wx_exception_thread(void *unused) {
     return NULL;
 }
 
+static int zsil_wx_route_faults(void) {
+    return task_set_exception_ports(mach_task_self(), EXC_MASK_BAD_ACCESS, gExceptionPort,
+                                    (exception_behavior_t)(EXCEPTION_DEFAULT | MACH_EXCEPTION_CODES),
+                                    ARM_THREAD_STATE64) == KERN_SUCCESS;
+}
+
 static int zsil_wx_claim_exceptions(void) {
     pthread_mutex_lock(&gRegionLock);
     if (!gExceptionPort) {
@@ -346,17 +352,17 @@ static int zsil_wx_claim_exceptions(void) {
             else gExceptionPort = MACH_PORT_NULL;
         }
     }
-    int ok = gExceptionPort != MACH_PORT_NULL &&
-             task_set_exception_ports(mach_task_self(), EXC_MASK_BAD_ACCESS, gExceptionPort,
-                                      (exception_behavior_t)(EXCEPTION_DEFAULT | MACH_EXCEPTION_CODES),
-                                      ARM_THREAD_STATE64) == KERN_SUCCESS;
+    int ok = gExceptionPort != MACH_PORT_NULL && zsil_wx_route_faults();
     pthread_mutex_unlock(&gRegionLock);
     return ok;
 }
 
 static void zsil_wx_fault_handler(int sig, siginfo_t *info, void *context) {
     ucontext_t *uc = (ucontext_t *)context;
-    if (zsil_wx_handle(&uc->uc_mcontext->__ss, &uc->uc_mcontext->__ns, uc->uc_mcontext->__es.__far)) return;
+    if (zsil_wx_handle(&uc->uc_mcontext->__ss, &uc->uc_mcontext->__ns, uc->uc_mcontext->__es.__far)) {
+        if (gExceptionPort) zsil_wx_route_faults();
+        return;
+    }
     struct sigaction *chained = sig == SIGBUS ? &gChainedBus : &gChainedSegv;
     if (chained->sa_flags & SA_SIGINFO) {
         chained->sa_sigaction(sig, info, context);
