@@ -744,6 +744,14 @@ static int zsil_prepare_pool(void) {
     int (*probe)(void) = (int (*)(void))pool;
     int value = probe();
     jit_log(1, "write-through probe returned %d, debugger attached: %d", value, zsil_jit_is_traced());
+#if defined(__aarch64__)
+    if (patched) {
+        for (int i = 0; i < 200 && zsil_jit_is_traced(); i++) usleep(10000);
+        int traced = zsil_jit_is_traced();
+        unsigned long long again = (unsigned long long)patched(99);
+        jit_log(1, "patch probe: late call returned %llu (expected 42), debugger attached: %d", again, traced);
+    }
+#endif
     if (value != 42) {
         jit_set_error("JIT is not usable: could not write and execute through the alias of %p", pool);
         return 0;
