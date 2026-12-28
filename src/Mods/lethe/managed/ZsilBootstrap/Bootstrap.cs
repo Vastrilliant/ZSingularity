@@ -137,7 +137,11 @@ namespace ZsilBootstrap
                 {
                     bool started = InitializeIl2CppInterop(unityVersion);
                     Console.WriteLine("[ZsilBootstrap] Il2CppInterop runtime " + (started ? "started" : "not started"));
-                    if (started) ZsilLocatorShim.Install();
+                    if (started)
+                    {
+                        ZsilCecilShim.Install();
+                        ZsilLocatorShim.Install();
+                    }
                 }
                 catch (Exception ex)
                 {

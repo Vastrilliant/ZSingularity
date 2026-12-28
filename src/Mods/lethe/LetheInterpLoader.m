@@ -599,6 +599,7 @@ static void LMRunOnAttachedThread(dispatch_block_t work) {
     NSString *letheToken = [LetheAuth token];
     if (letheToken.length) setenv("LETHE_TOKEN", letheToken.UTF8String, 1);
     setenv("MONO_DEBUG", "explicit-null-checks", 1);
+    setenv("MONO_THREADS_SUSPEND", "preemptive", 1);
     int status = zsil_mono_start(runtimeDir.UTF8String);
     if (status != ZSIL_MONO_OK) {
         ZLog(@"[LetheInterp] Mono runtime failed to start: status %d %s", status, zsil_mono_last_error());

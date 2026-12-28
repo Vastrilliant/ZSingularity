@@ -19,6 +19,7 @@
     <Compile Include="DetourProvider.cs" />
     <Compile Include="ModuleShim.cs" />
     <Compile Include="LocatorShim.cs" />
+    <Compile Include="CecilShim.cs" />
   </ItemGroup>
 
   <ItemGroup>
@@ -54,6 +55,9 @@
     </Reference>
     <Reference Include="Il2CppInterop.Runtime">
       <HintPath>$(ZsilManagedDir)\Il2CppInterop.Runtime.dll</HintPath>
+    </Reference>
+    <Reference Include="Mono.Cecil">
+      <HintPath>$(ZsilManagedDir)\Mono.Cecil.dll</HintPath>
     </Reference>
     <Reference Include="BepInEx.Core">
       <HintPath>$(ZsilManagedDir)\BepInEx.Core.dll</HintPath>
