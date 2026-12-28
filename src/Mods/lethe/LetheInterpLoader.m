@@ -15,6 +15,7 @@
 
 #import <UIKit/UIKit.h>
 #import <CommonCrypto/CommonDigest.h>
+#import <pthread.h>
 #import <dlfcn.h>
 #import <mach-o/dyld.h>
 #import <mach-o/getsect.h>
@@ -119,6 +120,52 @@ static void LMLogMainThread(thread_act_t thread) {
     LMAppendJitLog(line);
 }
 
+static void LMLogThreadStack(thread_act_t thread, mach_msg_type_number_t index) {
+    arm_thread_state64_t state;
+    mach_msg_type_number_t count = ARM_THREAD_STATE64_COUNT;
+    if (thread_get_state(thread, ARM_THREAD_STATE64, (thread_state_t)&state, &count) != KERN_SUCCESS) return;
+    char name[64] = { 0 };
+    pthread_t pthread = pthread_from_mach_thread_np(thread);
+    if (pthread) pthread_getname_np(pthread, name, sizeof(name));
+    NSMutableString *line = [NSMutableString stringWithFormat:@"[hang] thread %u \"%s\":", (unsigned)index, name];
+    uintptr_t address = (uintptr_t)state.__pc;
+    uintptr_t link = (uintptr_t)state.__lr;
+    uintptr_t frame = (uintptr_t)state.__fp;
+    for (int depth = 0; depth < 32 && address; depth++) {
+        Dl_info info;
+        memset(&info, 0, sizeof(info));
+        if (dladdr((const void *)address, &info) && info.dli_fname) {
+            const char *image = strrchr(info.dli_fname, '/') ? strrchr(info.dli_fname, '/') + 1 : info.dli_fname;
+            [line appendFormat:@" %s+0x%lx(%s)", image, (unsigned long)(address - (uintptr_t)info.dli_fbase), info.dli_sname ? info.dli_sname : "?"];
+        } else {
+            [line appendFormat:@" 0x%lx", (unsigned long)address];
+        }
+        if (depth == 0) {
+            address = link & 0x0000000FFFFFFFFFULL;
+            continue;
+        }
+        uintptr_t record[2] = { 0, 0 };
+        vm_size_t read = 0;
+        if (!frame || vm_read_overwrite(mach_task_self(), (vm_address_t)frame, sizeof(record), (vm_address_t)record, &read) != KERN_SUCCESS || read != sizeof(record)) break;
+        frame = record[0];
+        address = record[1] & 0x0000000FFFFFFFFFULL;
+    }
+    LMAppendJitLog(line);
+}
+
+static void LMLogAllThreads(void) {
+    thread_act_array_t threads = NULL;
+    mach_msg_type_number_t total = 0;
+    if (task_threads(mach_task_self(), &threads, &total) != KERN_SUCCESS) return;
+    thread_act_t self = mach_thread_self();
+    for (mach_msg_type_number_t i = 0; i < total; i++) {
+        if (threads[i] != self) LMLogThreadStack(threads[i], i);
+        mach_port_deallocate(mach_task_self(), threads[i]);
+    }
+    mach_port_deallocate(mach_task_self(), self);
+    vm_deallocate(mach_task_self(), (vm_address_t)threads, total * sizeof(thread_act_t));
+}
+
 static void LMStartHangWatch(void) {
     thread_act_t mainThread = mach_thread_self();
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -131,6 +178,7 @@ static void LMStartHangWatch(void) {
             do {
                 reports++;
                 LMLogMainThread(mainThread);
+                if (reports == 1) LMLogAllThreads();
             } while (dispatch_semaphore_wait(pong, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) != 0 && reports < 5);
         }
     });
