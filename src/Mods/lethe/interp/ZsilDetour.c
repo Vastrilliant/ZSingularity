@@ -339,8 +339,18 @@ static int il2cpp_load_functions(ZsilFunctions *functions) {
 
 static void *il2cpp_locate_locked(const char *name) {
     static ZsilFunctions functions;
+    static struct { char name[64]; void *address; } cache[16];
+    static size_t cached;
+    for (size_t i = 0; i < cached; i++) {
+        if (strcmp(cache[i].name, name) == 0) return cache[i].address;
+    }
     if (!functions.count && !il2cpp_load_functions(&functions)) return NULL;
-    return (void *)il2cpp_locate(&functions, il2cpp_export, name);
+    void *result = (void *)il2cpp_locate(&functions, il2cpp_export, name);
+    if (result && cached < sizeof(cache) / sizeof(cache[0]) && strlen(name) < sizeof(cache[0].name)) {
+        strcpy(cache[cached].name, name);
+        cache[cached++].address = result;
+    }
+    return result;
 }
 
 #endif
