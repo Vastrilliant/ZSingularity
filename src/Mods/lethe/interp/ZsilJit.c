@@ -264,17 +264,6 @@ static int zsil_wx_handle(arm_thread_state64_t *ss, const arm_neon_state64_t *ns
     memcpy(cpu.v, ns->__v, sizeof(cpu.v));
     if (!zsil_wx_emulate(*(const uint32_t *)(uintptr_t)pc, &cpu, zsil_wx_alias)) {
         gUnhandledInsn = *(const uint32_t *)(uintptr_t)pc;
-        Dl_info image;
-        memset(&image, 0, sizeof(image));
-        const char *name = "JIT code";
-        uint64_t offset = pc;
-        if (dladdr((const void *)(uintptr_t)pc, &image) && image.dli_fname) {
-            const char *slash = strrchr(image.dli_fname, '/');
-            name = slash ? slash + 1 : image.dli_fname;
-            offset = pc - (uint64_t)(uintptr_t)image.dli_fbase;
-        }
-        jit_log(2, "unhandled pool write: insn 0x%08x at %s+0x%llx, target 0x%llx", gUnhandledInsn, name,
-                (unsigned long long)offset, (unsigned long long)far);
         return 0;
     }
     for (int i = 0; i < 29; i++) ss->__x[i] = cpu.x[i];
@@ -307,6 +296,26 @@ typedef struct {
 
 static mach_port_t gExceptionPort;
 
+static void zsil_wx_report(const char *route, uint64_t pc, uint64_t far) {
+    static unsigned reports;
+    if (__atomic_fetch_add(&reports, 1, __ATOMIC_RELAXED) >= 32) return;
+    uint32_t insn = 0;
+    vm_size_t read = 0;
+    if (vm_read_overwrite(mach_task_self(), (vm_address_t)pc, sizeof(insn), (vm_address_t)(uintptr_t)&insn,
+                          &read) != KERN_SUCCESS) insn = 0;
+    Dl_info image;
+    memset(&image, 0, sizeof(image));
+    const char *name = "no image";
+    uint64_t offset = pc;
+    if (dladdr((const void *)(uintptr_t)pc, &image) && image.dli_fname) {
+        const char *slash = strrchr(image.dli_fname, '/');
+        name = slash ? slash + 1 : image.dli_fname;
+        offset = pc - (uint64_t)(uintptr_t)image.dli_fbase;
+    }
+    jit_log(2, "unresolved fault (%s): insn 0x%08x at %s+0x%llx, target 0x%llx, in pool %d", route, insn, name,
+            (unsigned long long)offset, (unsigned long long)far, zsil_wx_alias(far, 1) != NULL);
+}
+
 static int zsil_wx_handle_thread(thread_act_t thread) {
     arm_thread_state64_t ss;
     arm_neon_state64_t ns;
@@ -317,7 +326,10 @@ static int zsil_wx_handle_thread(thread_act_t thread) {
     if (thread_get_state(thread, ARM_THREAD_STATE64, (thread_state_t)&ss, &ssCount) != KERN_SUCCESS) return 0;
     if (thread_get_state(thread, ARM_NEON_STATE64, (thread_state_t)&ns, &nsCount) != KERN_SUCCESS) return 0;
     if (thread_get_state(thread, ARM_EXCEPTION_STATE64, (thread_state_t)&es, &esCount) != KERN_SUCCESS) return 0;
-    if (!zsil_wx_handle(&ss, &ns, es.__far)) return 0;
+    if (!zsil_wx_handle(&ss, &ns, es.__far)) {
+        zsil_wx_report("mach", ss.__pc, es.__far);
+        return 0;
+    }
     return thread_set_state(thread, ARM_THREAD_STATE64, (thread_state_t)&ss, ssCount) == KERN_SUCCESS;
 }
 
@@ -374,6 +386,7 @@ static void zsil_wx_fault_handler(int sig, siginfo_t *info, void *context) {
         if (gExceptionPort) zsil_wx_route_faults();
         return;
     }
+    zsil_wx_report("signal", uc->uc_mcontext->__ss.__pc, uc->uc_mcontext->__es.__far);
     struct sigaction *chained = sig == SIGBUS ? &gChainedBus : &gChainedSegv;
     if (chained->sa_flags & SA_SIGINFO) {
         chained->sa_sigaction(sig, info, context);
@@ -407,6 +420,7 @@ static int zsil_wx_install_handlers(void) {
     if (sigaction(SIGBUS, &sa, &gChainedBus) != 0) return 0;
     if (sigaction(SIGSEGV, &sa, &gChainedSegv) != 0) return 0;
     gFaultHandlersInstalled = 1;
+    jit_log(1, "fault diagnostics active");
     return zsil_wx_claim_exceptions();
 }
 
