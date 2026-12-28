@@ -141,6 +141,7 @@ namespace ZsilBootstrap
                     {
                         ZsilCecilShim.Install();
                         ZsilLocatorShim.Install();
+                        ZsilStubPatcher.Install();
                     }
                 }
                 catch (Exception ex)
@@ -250,7 +251,7 @@ namespace ZsilBootstrap
         public static string PrebuiltMarker(string metadata, string unityVersion)
         {
             long metadataSize = File.Exists(metadata) ? new FileInfo(metadata).Length : -1;
-            return (unityVersion ?? "") + "|" + metadataSize + "|v1";
+            return (unityVersion ?? "") + "|" + metadataSize + "|v2";
         }
 
         public static bool HasPrebuiltInterop(string metadata, string unityVersion, string interopDir)
@@ -266,6 +267,7 @@ namespace ZsilBootstrap
             if (Directory.Exists(interopDir)) Directory.Delete(interopDir, true);
             Directory.CreateDirectory(interopDir);
             GenerateInterop(gameBinary, metadata, unityVersion, interopDir);
+            ZsilInteropFixups.Apply(interopDir);
             File.WriteAllText(Path.Combine(interopDir, MarkerName), PrebuiltMarker(metadata, unityVersion));
         }
 

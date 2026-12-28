@@ -20,6 +20,8 @@
     <Compile Include="ModuleShim.cs" />
     <Compile Include="LocatorShim.cs" />
     <Compile Include="CecilShim.cs" />
+    <Compile Include="StubPatcher.cs" />
+    <Compile Include="InteropFixups.cs" />
   </ItemGroup>
 
   <ItemGroup>
@@ -55,6 +57,9 @@
     </Reference>
     <Reference Include="Il2CppInterop.Runtime">
       <HintPath>$(ZsilManagedDir)\Il2CppInterop.Runtime.dll</HintPath>
+    </Reference>
+    <Reference Include="MonoMod.Utils">
+      <HintPath>$(ZsilManagedDir)\MonoMod.Utils.dll</HintPath>
     </Reference>
     <Reference Include="Mono.Cecil">
       <HintPath>$(ZsilManagedDir)\Mono.Cecil.dll</HintPath>

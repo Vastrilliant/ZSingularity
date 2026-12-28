@@ -448,17 +448,48 @@ static uint8_t *gSlotPage;
 static uint8_t *gSlotWritable;
 static size_t gSlotUsed = 0x4000;
 
+static size_t detour_entry_jump(const ZsilDetourRecord *rec, uint32_t *jump) {
+    uint64_t stub = (uint64_t)(uintptr_t)rec->stub;
+    if (rec->overwriteCount >= ZSIL_DETOUR_MAX_OVERWRITE) {
+        jump[0] = 0x58000051u;
+        jump[1] = 0xD61F0220u;
+        jump[2] = (uint32_t)stub;
+        jump[3] = (uint32_t)(stub >> 32);
+        return 16;
+    }
+    int64_t pages = ((int64_t)(stub & ~0xFFFULL) - (int64_t)((uint64_t)(uintptr_t)rec->target & ~0xFFFULL)) / 4096;
+    if ((stub & 0xFFFULL) || pages < -(1LL << 20) || pages >= (1LL << 20)) return 0;
+    uint32_t immediate = (uint32_t)pages & 0x1FFFFFu;
+    jump[0] = 0x90000011u | ((immediate & 3u) << 29) | ((immediate >> 2) << 5);
+    jump[1] = 0xD61F0220u;
+    return 8;
+}
+
 static int detour_prepare_pool(void *target, void *replacement, void **outTrampoline) {
     uint32_t entry[ZSIL_DETOUR_MAX_OVERWRITE];
     memcpy(entry, target, sizeof(entry));
+    int overwrite = ZSIL_DETOUR_MAX_OVERWRITE;
     for (int i = 0; i < ZSIL_DETOUR_MAX_OVERWRITE - 1; i++) {
         if (a64_is_b(entry[i]) || (entry[i] & 0xFFFFFC1Fu) == 0xD61F0000u || (entry[i] & 0xFFFFFC1Fu) == 0xD65F0000u) {
-            detour_log(2, "function at %p is too short to hook", target);
-            return 0;
+            overwrite = i + 1;
+            break;
         }
     }
+    if (overwrite < 2) {
+        ZsilDetourRecord *inert = (ZsilDetourRecord *)calloc(1, sizeof(ZsilDetourRecord));
+        if (!inert) return 0;
+        inert->target = target;
+        inert->replacement = replacement;
+        inert->trampoline = target;
+        inert->slot = &inert->restore;
+        inert->next = gRecords;
+        gRecords = inert;
+        *outTrampoline = target;
+        detour_log(2, "function at %p is a single instruction, leaving it unhooked", target);
+        return 1;
+    }
     uint32_t code[ZSIL_DETOUR_SLOT / 4];
-    size_t words = a64_relocate(entry, ZSIL_DETOUR_MAX_OVERWRITE, (uint64_t)(uintptr_t)target, code);
+    size_t words = a64_relocate(entry, overwrite, (uint64_t)(uintptr_t)target, code);
     if (!words || words * 4 > ZSIL_DETOUR_STUB) {
         detour_log(2, "could not relocate entry instructions at %p", target);
         return 0;
@@ -482,13 +513,23 @@ static int detour_prepare_pool(void *target, void *replacement, void **outTrampo
     uint32_t stub[4] = { 0x58000051u, 0xD61F0220u, (uint32_t)(uintptr_t)trampoline, (uint32_t)((uint64_t)(uintptr_t)trampoline >> 32) };
     rec->stub = trampoline + ZSIL_DETOUR_STUB;
     rec->stubWritable = gSlotWritable + gSlotUsed + ZSIL_DETOUR_STUB;
+    if (overwrite < ZSIL_DETOUR_MAX_OVERWRITE) {
+        void *writable = NULL;
+        rec->stub = (uint8_t *)zsil_jit_code_page(&writable);
+        rec->stubWritable = (uint8_t *)writable;
+        if (!rec->stub) {
+            detour_log(2, "no pool page left for the short hook at %p", target);
+            free(rec);
+            return 0;
+        }
+    }
     memcpy(rec->stubWritable, stub, sizeof(stub));
     sys_icache_invalidate(rec->stub, sizeof(stub));
     gSlotUsed += ZSIL_DETOUR_SLOT;
 
     rec->target = target;
     rec->replacement = replacement;
-    rec->overwriteCount = ZSIL_DETOUR_MAX_OVERWRITE;
+    rec->overwriteCount = (uint32_t)overwrite;
     rec->trampoline = trampoline;
     memcpy(rec->original, entry, sizeof(entry));
     rec->next = gRecords;
@@ -636,9 +677,9 @@ static int detour_apply_locked(ZsilDetourRecord *rec) {
             if (rec->deferred) return !detour_is_interop_site(rec->target);
         }
         if (!rec->patched) {
-            uint64_t stub = (uint64_t)(uintptr_t)rec->stub;
-            uint32_t jump[4] = { 0x58000051u, 0xD61F0220u, (uint32_t)stub, (uint32_t)(stub >> 32) };
-            if (!detour_patch_code(rec->target, jump, sizeof(jump))) return 0;
+            uint32_t jump[4];
+            size_t length = detour_entry_jump(rec, jump);
+            if (!length || !detour_patch_code(rec->target, jump, length)) return 0;
             rec->patched = 1;
         }
         __atomic_store_n((uint64_t *)(rec->stubWritable + 8), (uint64_t)(uintptr_t)rec->replacement, __ATOMIC_RELEASE);
@@ -686,9 +727,10 @@ static int detour_prepatch_site_locked(void *target) {
     void *trampoline = NULL;
     if (find_record(target) || !detour_prepare_pool(target, NULL, &trampoline)) return 0;
     ZsilDetourRecord *rec = find_record(target);
-    uint64_t stub = (uint64_t)(uintptr_t)rec->stub;
-    uint32_t jump[4] = { 0x58000051u, 0xD61F0220u, (uint32_t)stub, (uint32_t)(stub >> 32) };
-    if (!detour_patch_code(target, jump, sizeof(jump))) return 0;
+    if (!rec->stub) return 0;
+    uint32_t jump[4];
+    size_t length = detour_entry_jump(rec, jump);
+    if (!length || !detour_patch_code(target, jump, length)) return 0;
     rec->patched = 1;
     return 1;
 }
