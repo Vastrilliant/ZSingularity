@@ -228,19 +228,17 @@ int zsil_mono_has_loaded_assembly(const char *name) {
 static MonoClass *find_class(MonoImage *image, const char *namespaze, const char *typeName) {
     if (!image || !typeName) return NULL;
     const char *ns = namespaze ? namespaze : "";
-    MonoClass *klass = mono_class_from_name(image, ns, typeName);
-    if (klass) return klass;
-    int rows = mono_image_get_table_rows(image, MONO_TABLE_TYPEDEF);
-    for (int rid = 1; rid <= rows; rid++) {
-        MonoClass *candidate = mono_class_get(image, MONO_TOKEN_TYPE_DEF | (uint32_t)rid);
-        if (!candidate) continue;
-        const char *cname = mono_class_get_name(candidate);
-        if (!cname || strcmp(cname, typeName) != 0) continue;
-        const char *cns = mono_class_get_namespace(candidate);
-        if (!cns) cns = "";
-        if (strcmp(cns, ns) == 0) return candidate;
-    }
-    return NULL;
+    return mono_class_from_name(image, ns, typeName);
+}
+
+static MonoClass *class_at_row(MonoImage *image, int rid) {
+    const MonoTableInfo *table = mono_image_get_table_info(image, MONO_TABLE_TYPEDEF);
+    uint32_t cols[MONO_TYPEDEF_SIZE];
+    mono_metadata_decode_row(table, rid - 1, cols, MONO_TYPEDEF_SIZE);
+    if ((cols[MONO_TYPEDEF_FLAGS] & 0x7) > 1) return NULL;
+    return mono_class_from_name(image,
+                                mono_metadata_string_heap(image, cols[MONO_TYPEDEF_NAMESPACE]),
+                                mono_metadata_string_heap(image, cols[MONO_TYPEDEF_NAME]));
 }
 
 static int class_descends_from(MonoClass *klass, const char *baseName) {
@@ -283,7 +281,7 @@ int zsil_mono_find_entries(void *assembly, ZsilMonoEntry **outEntries, int *outC
     int count = 0;
     int cap = 0;
     for (int rid = 1; rid <= rows; rid++) {
-        MonoClass *klass = mono_class_get(image, MONO_TOKEN_TYPE_DEF | (uint32_t)rid);
+        MonoClass *klass = class_at_row(image, rid);
         if (!klass) continue;
         const char *name = mono_class_get_name(klass);
         const char *ns = mono_class_get_namespace(klass);

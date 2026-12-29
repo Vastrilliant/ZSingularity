@@ -733,7 +733,10 @@ static void LMRunOnAttachedThread(dispatch_block_t work) {
     NSArray<NSString *> *paths = [self staticDllPaths];
     if ([self startMonoIfAvailable]) {
         gMonoAssemblies = [NSMutableArray array];
-        [self runManagedBootstrap];
+        if (![self runManagedBootstrap]) {
+            ZLog(@"[LetheInterp] managed bootstrap failed; LetheStatic was not loaded");
+            return NO;
+        }
         if (gBootstrapResult == 0 && [self executeBepInExPlugins]) {
             ZLog(@"[LetheInterp] BepInEx chainloader loaded LetheStatic");
             return YES;
@@ -789,6 +792,10 @@ static void LMRunOnAttachedThread(dispatch_block_t work) {
         }
         [self loadStaticDlls];
         BOOL mono = gMonoStarted;
+        if (mono && gBootstrapState <= 0) {
+            ZLog(@"[LetheInterp] managed bootstrap failed; DLL mods were not loaded");
+            return;
+        }
         if (mono) {
             ZLog(@"[LetheInterp] using Mono JIT runtime %s", zsil_mono_version());
         } else {
