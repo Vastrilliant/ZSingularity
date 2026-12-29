@@ -12,6 +12,8 @@
 #import "zsil_internal.h"
 #import "ZTweakLog.h"
 #import "UIInternal.h"
+#import "Chrome.h"
+#import "Engine.h"
 
 #import <UIKit/UIKit.h>
 #import <CommonCrypto/CommonDigest.h>
@@ -20,6 +22,7 @@
 #import <mach-o/dyld.h>
 #import <mach-o/getsect.h>
 #import <mach/mach.h>
+#import <os/proc.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -600,6 +603,7 @@ static void LMRunOnAttachedThread(dispatch_block_t work) {
     if (letheToken.length) setenv("LETHE_TOKEN", letheToken.UTF8String, 1);
     setenv("MONO_DEBUG", "explicit-null-checks", 1);
     setenv("MONO_THREADS_SUSPEND", "preemptive", 1);
+    setenv("MONO_GC_PARAMS", "soft-heap-limit=768m", 1);
     int status = zsil_mono_start(runtimeDir.UTF8String);
     if (status != ZSIL_MONO_OK) {
         ZLog(@"[LetheInterp] Mono runtime failed to start: status %d %s", status, zsil_mono_last_error());
@@ -631,9 +635,8 @@ static void LMRunOnAttachedThread(dispatch_block_t work) {
     return version;
 }
 
-+ (BOOL)runManagedBootstrap {
-    if (gBootstrapState != 0) return gBootstrapState > 0;
-    gBootstrapState = -1;
++ (BOOL)prepareBootstrapAssembly {
+    if (gBootstrapAssembly) return YES;
     NSString *runtimeDir = [self runtimeDir];
     NSString *bootstrapPath = [runtimeDir stringByAppendingPathComponent:@"ZsilBootstrap.dll"];
     if (![NSFileManager.defaultManager fileExistsAtPath:bootstrapPath]) {
@@ -661,8 +664,25 @@ static void LMRunOnAttachedThread(dispatch_block_t work) {
     gBootstrapAssembly = bootstrap;
     NSString *logPath = LMJitLogPath();
     if (logPath) setenv("ZSIL_LOG_PATH", logPath.UTF8String, 1);
+    return YES;
+}
+
++ (int)invokeBootstrap:(const char *)method {
     int32_t result = -1;
-    int status = zsil_mono_invoke_named_int(bootstrap, "ZsilBootstrap", "Bootstrap", "Run", &result);
+    int status = zsil_mono_invoke_named_int(gBootstrapAssembly, "ZsilBootstrap", "Bootstrap", method, &result);
+    if (status != ZSIL_MONO_OK) {
+        ZLog(@"[LetheInterp] Bootstrap.%s failed: status %d %s", method, status, zsil_mono_last_error());
+        return -1;
+    }
+    return result;
+}
+
++ (BOOL)runManagedBootstrap {
+    if (gBootstrapState != 0) return gBootstrapState > 0;
+    gBootstrapState = -1;
+    if (![self prepareBootstrapAssembly]) return NO;
+    int32_t result = -1;
+    int status = zsil_mono_invoke_named_int(gBootstrapAssembly, "ZsilBootstrap", "Bootstrap", "Run", &result);
     if (status != ZSIL_MONO_OK) {
         ZLog(@"[LetheInterp] managed bootstrap failed: status %d %s", status, zsil_mono_last_error());
         return NO;
@@ -703,23 +723,109 @@ static void LMRunOnAttachedThread(dispatch_block_t work) {
     [gManagedRuntimeWaiters addObject:[completion copy]];
     if (gManagedRuntimePreparing) return;
     gManagedRuntimePreparing = YES;
+    dispatch_block_t finish = ^{
+        BOOL ready = [self loadStaticDlls];
+        gManagedRuntimePreparing = NO;
+        NSArray<void (^)(BOOL)> *waiters = [gManagedRuntimeWaiters copy];
+        [gManagedRuntimeWaiters removeAllObjects];
+        for (void (^waiter)(BOOL) in waiters) waiter(ready);
+    };
     dispatch_async(dispatch_get_main_queue(), ^{
         BOOL mono = [self startMonoIfAvailable];
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            __block BOOL needsInterop = NO;
             if (mono) {
                 LMRunOnAttachedThread(^{
-                    [self runManagedBootstrap];
+                    needsInterop = [self prepareBootstrapAssembly] && [self invokeBootstrap:"NeedsInterop"] == 1;
+                    if (!needsInterop) [self runManagedBootstrap];
                 });
             }
             dispatch_async(dispatch_get_main_queue(), ^{
-                BOOL ready = [self loadStaticDlls];
-                gManagedRuntimePreparing = NO;
-                NSArray<void (^)(BOOL)> *waiters = [gManagedRuntimeWaiters copy];
-                [gManagedRuntimeWaiters removeAllObjects];
-                for (void (^waiter)(BOOL) in waiters) waiter(ready);
+                if (needsInterop) {
+                    [self offerInteropGenerationThen:finish];
+                } else {
+                    finish();
+                }
             });
         });
     });
+}
+
++ (UIViewController *)idlePresenter {
+    UIViewController *presenter = zs_key_window().rootViewController;
+    while (presenter.presentedViewController) {
+        if (presenter.presentedViewController.isBeingDismissed) return nil;
+        presenter = presenter.presentedViewController;
+    }
+    return presenter;
+}
+
++ (void)presentWhenIdle:(UIAlertController *)alert {
+    UIViewController *presenter = [self idlePresenter];
+    if (!presenter) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [self presentWhenIdle:alert];
+        });
+        return;
+    }
+    [presenter presentViewController:alert animated:YES completion:nil];
+}
+
++ (void)offerInteropGenerationThen:(dispatch_block_t)finish {
+    NSString *message = [NSString stringWithFormat:@"Lethe needs to build IL2CPP interop files for this game version. The game is paused while this runs, which can take several minutes. Keep the app open.\n\nAvailable memory: %llu MB", (unsigned long long)(os_proc_available_memory() >> 20)];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Generate Interop?"
+                                                                   message:message
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Not Now" style:UIAlertActionStyleCancel handler:^(UIAlertAction *action) {
+        gBootstrapState = -1;
+        finish();
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Generate" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        [self generateInteropThen:finish];
+    }]];
+    [self presentWhenIdle:alert];
+}
+
++ (void)generateInteropThen:(dispatch_block_t)finish {
+    BOOL idleTimerWasDisabled = UIApplication.sharedApplication.idleTimerDisabled;
+    UIApplication.sharedApplication.idleTimerDisabled = YES;
+    [[ZSMetalTabs shared] setPauseOverlayVisible:YES subtitle:@"Generating IL2CPP interop"];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        zs_set_unity_app_paused(YES);
+        NSTimer *keepPaused = [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *timer) {
+            if (UIApplication.sharedApplication.applicationState == UIApplicationStateActive) zs_set_unity_app_paused(YES);
+        }];
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            __block int result = -1;
+            LMRunOnAttachedThread(^{
+                result = [self invokeBootstrap:"Generate"];
+            });
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [keepPaused invalidate];
+                UIApplication.sharedApplication.idleTimerDisabled = idleTimerWasDisabled;
+                [[ZSMetalTabs shared] setPauseOverlayVisible:NO];
+                zs_set_unity_app_paused(NO);
+                gBootstrapState = -1;
+                [self presentInteropResult:result == 0];
+                finish();
+            });
+        });
+    });
+}
+
++ (void)presentInteropResult:(BOOL)success {
+    NSString *title = success ? @"Interop Generated" : @"Interop Generation Failed";
+    NSString *message = success ? @"Restart the game to load Lethe." : @"See LetheInterp/jit.log for details. You can try again on the next launch.";
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
+                                                                   message:message
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:success ? @"Later" : @"OK" style:UIAlertActionStyleCancel handler:nil]];
+    if (success) {
+        [alert addAction:[UIAlertAction actionWithTitle:@"Close Game" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+            exit(0);
+        }]];
+    }
+    [self presentWhenIdle:alert];
 }
 
 + (BOOL)loadStaticDlls {

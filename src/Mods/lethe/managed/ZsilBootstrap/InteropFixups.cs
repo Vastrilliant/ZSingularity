@@ -17,6 +17,8 @@ namespace ZsilBootstrap
             using var resolver = new DefaultAssemblyResolver();
             resolver.AddSearchDirectory(interopDir);
             resolver.AddSearchDirectory(AppContext.BaseDirectory);
+            string runtimeDir = Environment.GetEnvironmentVariable("ZSIL_RUNTIME_DIR");
+            if (!string.IsNullOrEmpty(runtimeDir)) resolver.AddSearchDirectory(runtimeDir);
             var parameters = new ReaderParameters { AssemblyResolver = resolver, InMemory = true };
 
             Dictionary<string, (string Namespace, string Name)> renamed = FixGameAssembly(interopDir, parameters);

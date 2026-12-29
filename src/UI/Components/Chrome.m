@@ -55,6 +55,7 @@ static __weak CAMetalLayer *g_zsmtLayer;
 static BOOL g_zsmtPauseWanted;
 static NSUInteger g_zsmtPauseToken;
 static NSData *g_zsmtPauseData;
+static NSString *g_zsmtPauseSubtitle;
 static int g_zsmtPauseTexW;
 static int g_zsmtPauseTexH;
 static float g_zsmtPausePtW;
@@ -1165,14 +1166,13 @@ static void zs_mt_hud_request_refresh(void) {
     }
 }
 
-- (void)buildPauseTextureIfNeeded {
+- (void)buildPauseTextureWithSubtitle:(NSString *)subtitle {
     os_unfair_lock_lock(&g_zsmtLock);
-    BOOL built = g_zsmtPauseData != nil;
+    BOOL built = g_zsmtPauseData != nil && [g_zsmtPauseSubtitle isEqualToString:subtitle];
     os_unfair_lock_unlock(&g_zsmtLock);
     if (built) return;
 
     NSString *title = @"GAME PAUSED";
-    NSString *subtitle = @"Texture Compression in progress";
     NSMutableParagraphStyle *paragraph = [[NSMutableParagraphStyle alloc] init];
     paragraph.alignment = NSTextAlignmentCenter;
     NSDictionary *titleAttributes = @{
@@ -1210,6 +1210,7 @@ static void zs_mt_hud_request_refresh(void) {
 
     os_unfair_lock_lock(&g_zsmtLock);
     g_zsmtPauseData = data;
+    g_zsmtPauseSubtitle = [subtitle copy];
     g_zsmtPauseTexW = (int)pixelWidth;
     g_zsmtPauseTexH = (int)pixelHeight;
     g_zsmtPausePtW = (float)width;
@@ -1226,9 +1227,13 @@ static void zs_mt_hud_request_refresh(void) {
 }
 
 - (void)setPauseOverlayVisible:(BOOL)visible {
+    [self setPauseOverlayVisible:visible subtitle:@"Texture Compression in progress"];
+}
+
+- (void)setPauseOverlayVisible:(BOOL)visible subtitle:(NSString *)subtitle {
     if (visible) {
         [self ensureInstalled];
-        [self buildPauseTextureIfNeeded];
+        [self buildPauseTextureWithSubtitle:subtitle];
     }
     os_unfair_lock_lock(&g_zsmtLock);
     BOOL changed = g_zsmtPauseWanted != visible;

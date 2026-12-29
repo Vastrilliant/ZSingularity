@@ -8,6 +8,7 @@
 - (BOOL)isVisible;
 - (void)setVisible:(BOOL)visible snap:(BOOL)snap;
 - (void)setPauseOverlayVisible:(BOOL)visible;
+- (void)setPauseOverlayVisible:(BOOL)visible subtitle:(NSString *)subtitle;
 - (void)setRamHudVisible:(BOOL)visible;
 - (void)updateWithViewSize:(CGSize)size
                      rects:(NSArray<NSValue *> *)rects

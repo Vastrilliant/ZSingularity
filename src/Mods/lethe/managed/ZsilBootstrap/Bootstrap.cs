@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Loader;
 using System.Text;
@@ -22,6 +23,9 @@ namespace ZsilBootstrap
     {
         [DllImport("__Internal", CallingConvention = CallingConvention.Cdecl)]
         public static extern void zsil_mono_log_message(string message);
+
+        [DllImport("__Internal", CallingConvention = CallingConvention.Cdecl)]
+        public static extern UIntPtr os_proc_available_memory();
     }
 
     internal sealed class ZsilLogWriter : TextWriter
@@ -91,7 +95,7 @@ namespace ZsilBootstrap
         private const string DummyFolderName = ".dummy";
         private static bool s_formatRegistered;
 
-        public static int Run()
+        private static void ConfigureHost()
         {
             string logPath = Environment.GetEnvironmentVariable("ZSIL_LOG_PATH");
             if (!string.IsNullOrEmpty(logPath))
@@ -100,6 +104,56 @@ namespace ZsilBootstrap
                 Console.SetOut(writer);
                 Console.SetError(writer);
             }
+            string interopDir = Environment.GetEnvironmentVariable("ZSIL_INTEROP_DIR");
+            string runtimeDir = Environment.GetEnvironmentVariable("ZSIL_RUNTIME_DIR");
+            string staticDir = Environment.GetEnvironmentVariable("ZSIL_STATIC_DIR");
+            AppContext.SetData("TRUSTED_PLATFORM_ASSEMBLIES", string.Join(Path.PathSeparator, new[] { staticDir, interopDir, runtimeDir }
+                .Where(Directory.Exists)
+                .SelectMany(directory => Directory.GetFiles(directory, "*.dll"))));
+        }
+
+        public static int NeedsInterop()
+        {
+            return HasPrebuiltInterop(
+                Environment.GetEnvironmentVariable("ZSIL_GLOBAL_METADATA"),
+                Environment.GetEnvironmentVariable("ZSIL_UNITY_VERSION"),
+                Environment.GetEnvironmentVariable("ZSIL_INTEROP_DIR")) ? 0 : 1;
+        }
+
+        public static int Generate()
+        {
+            ConfigureHost();
+            try
+            {
+                PrebuildInterop(
+                    Environment.GetEnvironmentVariable("ZSIL_GAME_BINARY"),
+                    Environment.GetEnvironmentVariable("ZSIL_GLOBAL_METADATA"),
+                    Environment.GetEnvironmentVariable("ZSIL_UNITY_VERSION"),
+                    Environment.GetEnvironmentVariable("ZSIL_INTEROP_DIR"));
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("[ZsilBootstrap] interop generation failed: " + ex);
+                return 1;
+            }
+        }
+
+        private static void Checkpoint(string stage)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            ulong available;
+            try { available = ZsilNative.os_proc_available_memory().ToUInt64() >> 20; }
+            catch (Exception) { return; }
+            Console.WriteLine("[ZsilBootstrap] " + stage + ", managed " + (GC.GetTotalMemory(false) >> 20) + " MB, available " + available + " MB");
+            if (available > 0 && available < 256) throw new InvalidOperationException("not enough memory to continue after " + stage);
+        }
+
+        public static int Run()
+        {
+            ConfigureHost();
             string gameBinary = Environment.GetEnvironmentVariable("ZSIL_GAME_BINARY");
             string metadata = Environment.GetEnvironmentVariable("ZSIL_GLOBAL_METADATA");
             string unityVersion = Environment.GetEnvironmentVariable("ZSIL_UNITY_VERSION");
@@ -107,9 +161,6 @@ namespace ZsilBootstrap
             string runtimeDir = Environment.GetEnvironmentVariable("ZSIL_RUNTIME_DIR");
             string staticDir = Environment.GetEnvironmentVariable("ZSIL_STATIC_DIR");
             string executablePath = Environment.GetEnvironmentVariable("ZSIL_EXECUTABLE_PATH");
-            AppContext.SetData("TRUSTED_PLATFORM_ASSEMBLIES", string.Join(Path.PathSeparator, new[] { staticDir, interopDir, runtimeDir }
-                .Where(Directory.Exists)
-                .SelectMany(directory => Directory.GetFiles(directory, "*.dll"))));
             Console.WriteLine("[ZsilBootstrap] binary=" + (gameBinary ?? ""));
             Console.WriteLine("[ZsilBootstrap] metadata=" + (metadata ?? ""));
             Console.WriteLine("[ZsilBootstrap] unity=" + (unityVersion ?? ""));
@@ -267,6 +318,7 @@ namespace ZsilBootstrap
             if (Directory.Exists(interopDir)) Directory.Delete(interopDir, true);
             Directory.CreateDirectory(interopDir);
             GenerateInterop(gameBinary, metadata, unityVersion, interopDir);
+            Checkpoint("interop written");
             ZsilInteropFixups.Apply(interopDir);
             File.WriteAllText(Path.Combine(interopDir, MarkerName), PrebuiltMarker(metadata, unityVersion));
         }
@@ -276,6 +328,24 @@ namespace ZsilBootstrap
             if (string.IsNullOrEmpty(gameBinary) || !File.Exists(gameBinary)) throw new FileNotFoundException("game binary not found", gameBinary);
             if (string.IsNullOrEmpty(metadata) || !File.Exists(metadata)) throw new FileNotFoundException("global-metadata.dat not found", metadata);
             if (string.IsNullOrEmpty(unityVersion)) throw new ArgumentException("Unity version is required");
+            string dummyDir = Path.Combine(interopDir, DummyFolderName);
+            Checkpoint("starting");
+            WriteDummyAssemblies(gameBinary, metadata, unityVersion, dummyDir);
+            Cpp2IlApi.ResetInternalState();
+            Checkpoint("Cpp2IL released");
+            RunGenerator(dummyDir, interopDir);
+            try
+            {
+                Directory.Delete(dummyDir, true);
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void WriteDummyAssemblies(string gameBinary, string metadata, string unityVersion, string dummyDir)
+        {
             UnityVersion version = UnityVersion.Parse(unityVersion);
 
             if (!s_formatRegistered)
@@ -292,7 +362,6 @@ namespace ZsilBootstrap
             List<AssemblyDefinition> dummyAssemblies = format.BuildAssemblies(Cpp2IlApi.CurrentAppContext);
             Console.WriteLine("[ZsilBootstrap] Cpp2IL produced " + dummyAssemblies.Count + " dummy assemblies");
 
-            string dummyDir = Path.Combine(interopDir, DummyFolderName);
             if (Directory.Exists(dummyDir)) Directory.Delete(dummyDir, true);
             Directory.CreateDirectory(dummyDir);
             foreach (var assembly in dummyAssemblies)
@@ -300,8 +369,11 @@ namespace ZsilBootstrap
                 string file = Path.Combine(dummyDir, assembly.Name + ".dll");
                 assembly.Write(file);
             }
-            Cpp2IlApi.ResetInternalState();
+        }
 
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void RunGenerator(string dummyDir, string interopDir)
+        {
             var source = new List<AssemblyDefinition>();
             foreach (string file in Directory.GetFiles(dummyDir, "*.dll"))
             {
@@ -334,20 +406,13 @@ namespace ZsilBootstrap
                 OutputDir = interopDir,
                 UnityBaseLibsDir = null,
                 GameAssemblyPath = null,
-                Parallel = true,
+                Parallel = Environment.GetEnvironmentVariable("ZSIL_GAME_BINARY") == null,
             };
             Console.WriteLine("[ZsilBootstrap] generating interop for " + source.Count + " assemblies");
             var generator = Il2CppInteropGenerator.Create(options);
             InteropAssemblyGenerator.AddInteropAssemblyGenerator(generator);
             generator.Run();
             Console.WriteLine("[ZsilBootstrap] generated " + Directory.EnumerateFiles(interopDir, "*.dll").Count() + " interop assemblies");
-            try
-            {
-                Directory.Delete(dummyDir, true);
-            }
-            catch (Exception)
-            {
-            }
         }
 
         private sealed class EmptyAssemblyResolver : IAssemblyResolver
