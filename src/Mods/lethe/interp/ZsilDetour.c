@@ -32,7 +32,7 @@ typedef struct ZsilDetourRecord {
     uint8_t *stub;
     uint8_t *stubWritable;
     int patched;
-    int reported;
+    int deferred;
     void *restore;
 } ZsilDetourRecord;
 
@@ -171,8 +171,10 @@ static int64_t a64_adrp_offset(uint32_t w) {
 
 static int a64_patched_site(uintptr_t function, uintptr_t *outCave, void ***outSlot) {
     uint32_t e0 = a64_word(function), e1 = a64_word(function + 4), e2 = a64_word(function + 8);
-    if ((e0 & 0x9F00001Fu) != 0x90000010u || (e1 & 0xFFC003FFu) != 0x91000210u || e2 != 0xD61F0200u) return 0;
-    uintptr_t cave = (function & ~(uintptr_t)0xFFF) + (uintptr_t)a64_adrp_offset(e0) + ((e1 >> 10) & 0xFFFu);
+    uintptr_t cave;
+    if (a64_is_b(e0)) cave = a64_branch_target(function);
+    else if ((e0 & 0x9F00001Fu) == 0x90000010u && (e1 & 0xFFC003FFu) == 0x91000210u && e2 == 0xD61F0200u) cave = (function & ~(uintptr_t)0xFFF) + (uintptr_t)a64_adrp_offset(e0) + ((e1 >> 10) & 0xFFFu);
+    else return 0;
     uint32_t c0 = a64_word(cave), c1 = a64_word(cave + 4);
     if ((c0 & 0x9F00001Fu) != 0x90000010u || (c1 & 0xFFC003FFu) != 0xF9400210u) return 0;
     if (a64_word(cave + 8) != 0xB4000050u || a64_word(cave + 12) != 0xD61F0200u) return 0;
@@ -627,48 +629,33 @@ static int detour_prepare_locked(void *target, void *replacement, void **outTram
     return 1;
 }
 
-static uintptr_t gImageBase;
-static uintptr_t gImageSize;
-static char gImageUuid[33];
+static int detour_in_unity(const void *target) {
+    Dl_info info;
+    return dladdr(target, &info) && info.dli_fname && strstr(info.dli_fname, "/UnityFramework.framework/UnityFramework");
+}
 
-static int detour_locate_image(void) {
-    if (gImageBase) return 1;
-    uint32_t count = _dyld_image_count();
-    for (uint32_t i = 0; i < count; i++) {
-        const char *name = _dyld_get_image_name(i);
-        if (!name || !strstr(name, "/UnityFramework.framework/UnityFramework")) continue;
-        const struct mach_header_64 *header = (const struct mach_header_64 *)_dyld_get_image_header(i);
-        const uint8_t *cursor = (const uint8_t *)(header + 1);
-        for (uint32_t c = 0; c < header->ncmds; c++) {
-            const struct load_command *command = (const struct load_command *)cursor;
-            if (command->cmd == LC_UUID) {
-                const struct uuid_command *uuid = (const struct uuid_command *)command;
-                for (int b = 0; b < 16; b++) snprintf(gImageUuid + b * 2, 3, "%02x", uuid->uuid[b]);
-            } else if (command->cmd == LC_SEGMENT_64) {
-                const struct segment_command_64 *segment = (const struct segment_command_64 *)command;
-                if (strcmp(segment->segname, SEG_TEXT) == 0) gImageSize = (uintptr_t)segment->vmsize;
-            }
-            cursor += command->cmdsize;
-        }
-        gImageBase = (uintptr_t)header;
-        return 1;
+static int detour_is_interop_site(void *target) {
+    static const char *const names[] = {
+        "GenericMethod_GetMethod_Arguments",
+        "MetadataCache_GetTypeInfoFromTypeDefinitionIndex",
+        "Class_GetFieldDefaultValue",
+        "Class_FromIl2CppType",
+        "Class_FromName",
+    };
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        if (il2cpp_locate_locked(names[i]) == target) return 1;
     }
     return 0;
 }
 
-static int detour_is_interop_site(void *target);
-
 static int detour_apply_locked(ZsilDetourRecord *rec) {
     if (rec->stub) {
-        if (!rec->patched && !zsil_jit_can_patch()) {
-            uintptr_t offset = (uintptr_t)rec->target - gImageBase;
-            if (gImageBase && offset < gImageSize) {
-                if (!rec->reported) {
-                    rec->reported = 1;
-                    detour_log(2, "hook at UnityFramework+0x%llx is not pre-patched from hooksites.txt, leaving it inactive", (unsigned long long)offset);
-                }
-                return !detour_is_interop_site(rec->target);
+        if (!rec->patched && detour_in_unity(rec->target)) {
+            if (!rec->reported) {
+                rec->reported = 1;
+                detour_log(2, "%p is not statically patched, leaving its hook inactive", rec->target);
             }
+            return !detour_is_interop_site(rec->target);
         }
         if (!rec->patched) {
             uint32_t jump[4];
@@ -702,73 +689,7 @@ static int detour_apply_locked(ZsilDetourRecord *rec) {
     return 1;
 }
 
-static const char *const kInteropHookSites[] = {
-    "GenericMethod_GetMethod_Arguments",
-    "MetadataCache_GetTypeInfoFromTypeDefinitionIndex",
-    "Class_GetFieldDefaultValue",
-    "Class_FromIl2CppType",
-    "Class_FromName",
-};
-
-static int detour_is_interop_site(void *target) {
-    for (size_t i = 0; i < sizeof(kInteropHookSites) / sizeof(kInteropHookSites[0]); i++) {
-        if (il2cpp_locate_locked(kInteropHookSites[i]) == target) return 1;
-    }
-    return 0;
-}
-
-static int detour_prepatch_site_locked(void *target) {
-    void *trampoline = NULL;
-    if (find_record(target) || !detour_prepare_pool(target, NULL, &trampoline)) return 0;
-    ZsilDetourRecord *rec = find_record(target);
-    if (!rec->stub) return 0;
-    uint32_t jump[4];
-    size_t length = detour_entry_jump(rec, jump);
-    if (!length || !detour_patch_code(target, jump, length)) return 0;
-    rec->patched = 1;
-    return 1;
-}
-
-int zsil_detour_prepatch(const char *manifestPath) {
-    if (!manifestPath) return 0;
-    DETOUR_LOCK();
-    int patched = 0;
-    if (!detour_locate_image()) {
-        detour_log(2, "UnityFramework is not loaded, no hook sites patched");
-        DETOUR_UNLOCK();
-        return 0;
-    }
-    size_t sites = sizeof(kInteropHookSites) / sizeof(kInteropHookSites[0]);
-    for (size_t i = 0; zsil_jit_can_patch() && i < sites; i++) {
-        void *target = il2cpp_locate_locked(kInteropHookSites[i]);
-        if (target && detour_prepatch_site_locked(target)) patched++;
-        else detour_log(2, "could not pre-patch %s", kInteropHookSites[i]);
-    }
-    char line[64] = { 0 };
-    FILE *file = fopen(manifestPath, "r");
-    if (!file) {
-        detour_log(2, "no hooksites.txt at %s", manifestPath);
-    } else if (!fgets(line, sizeof(line), file) || strncmp(line, gImageUuid, 32) != 0) {
-        detour_log(2, "hooksites.txt is not for this UnityFramework, its first line must be %s", gImageUuid);
-    } else {
-        while (zsil_jit_can_patch() && fgets(line, sizeof(line), file)) {
-            uintptr_t offset = (uintptr_t)strtoull(line, NULL, 16);
-            if (!offset || offset >= gImageSize || (offset & 3)) continue;
-            if (detour_prepatch_site_locked((void *)(gImageBase + offset))) patched++;
-        }
-    }
-    if (file) fclose(file);
-    detour_log(1, "pre-patched %d hook sites", patched);
-    DETOUR_UNLOCK();
-    return patched;
-}
-
 #else
-
-int zsil_detour_prepatch(const char *manifestPath) {
-    (void)manifestPath;
-    return 0;
-}
 
 static int detour_prepare_locked(void *target, void *replacement, void **outTrampoline) {
     (void)target;

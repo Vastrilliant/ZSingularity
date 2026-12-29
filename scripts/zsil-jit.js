@@ -1,8 +1,6 @@
 // Breakpoint protocol from StikDebug's universal.js: https://github.com/StikDebug/StikDebug
 const BRK = 0xd43e01a0n;
-const MAGIC = 0x5a534a32n;
-const ENTRY = 32;
-const CHUNK = 64;
+const MAGIC = 0x5a534a31n;
 
 function le(value) {
     let out = "";
@@ -23,27 +21,6 @@ function register(reply, name) {
 
 function setRegister(tid, name, value) {
     send_command(`P${name}=${le(value)};thread:${tid};`);
-}
-
-function patchBatch(table, count) {
-    let done = 0;
-    while (done < count) {
-        const size = Math.min(CHUNK, count - done);
-        const data = send_command(`m${(table + BigInt(done * ENTRY)).toString(16)},${(size * ENTRY).toString(16)}`);
-        if (data.length !== size * ENTRY * 2) break;
-        for (let i = 0; i < size; i++) {
-            const entry = data.substr(i * ENTRY * 2, ENTRY * 2);
-            const target = fromLe(entry.substr(0, 16));
-            const length = Number(fromLe(entry.substr(16, 8)));
-            const result = send_command(`M${target.toString(16)},${length.toString(16)}:${entry.substr(32, length * 2)}`);
-            if (result !== "OK") {
-                log(`zsil-jit: patch 0x${target.toString(16)} -> ${result}`);
-                return done;
-            }
-            done++;
-        }
-    }
-    return done;
 }
 
 function main() {
@@ -86,10 +63,6 @@ function main() {
             const result = send_command(`M${x0.toString(16)},${x2.toString(16)}:${bytes}`);
             log(`zsil-jit: patch 0x${x0.toString(16)} ${bytes} -> ${result}`);
             setRegister(tid, "0", result === "OK" ? 1n : 0n);
-        } else if (command === 91n) {
-            const done = patchBatch(x0, Number(x1));
-            log(`zsil-jit: patched ${done} of ${x1} sites`);
-            setRegister(tid, "0", BigInt(done));
         }
         reply = send_command("c");
     }

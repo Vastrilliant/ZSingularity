@@ -18,7 +18,6 @@ int zsil_detour_apply(void *target);
 int zsil_detour_remove(void *target);
 int zsil_detour_create(void *target, void *replacement, void **outTrampoline);
 int zsil_detour_count(void);
-int zsil_detour_prepatch(const char *manifestPath);
 
 #ifdef __cplusplus
 }

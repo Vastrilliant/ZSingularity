@@ -664,10 +664,8 @@ int zsil_jit_is_traced(void) {
 
 #if defined(__APPLE__) && defined(__aarch64__)
 #define ZSIL_JIT_SCRIPT_MAGIC 0x5a534a31ull
-#define ZSIL_JIT_SCRIPT_BATCH_MAGIC 0x5a534a32ull
 
 static int gScriptCanPatch;
-static int gScriptCanBatch;
 static int gDebuggerHeld;
 static uint64_t (*gPatchedProbe)(int);
 
@@ -681,8 +679,7 @@ static void *zsil_brk_prepare(void *addr, size_t len) {
         : "+r"(x0), "+r"(x1)
         :
         : "x16", "memory");
-    if (x1 == ZSIL_JIT_SCRIPT_MAGIC || x1 == ZSIL_JIT_SCRIPT_BATCH_MAGIC) gScriptCanPatch = 1;
-    if (x1 == ZSIL_JIT_SCRIPT_BATCH_MAGIC) gScriptCanBatch = 1;
+    if (x1 == ZSIL_JIT_SCRIPT_MAGIC) gScriptCanPatch = 1;
     return x0;
 }
 
@@ -696,19 +693,6 @@ static uint64_t zsil_brk_patch(void *target, const void *bytes, size_t length) {
         "brk #0xf00d\n"
         : "+r"(x0)
         : "r"(x1), "r"(x2)
-        : "x16", "memory");
-    return x0;
-}
-
-__attribute__((noinline))
-static uint64_t zsil_brk_patch_batch(const ZsilJitPatch *patches, size_t count) {
-    register uint64_t x0 __asm__("x0") = (uint64_t)(uintptr_t)patches;
-    register size_t x1 __asm__("x1") = count;
-    __asm__ volatile(
-        "mov x16, #91\n"
-        "brk #0xf00d\n"
-        : "+r"(x0)
-        : "r"(x1)
         : "x16", "memory");
     return x0;
 }
@@ -818,28 +802,6 @@ int zsil_jit_patch_code(void *target, const void *bytes, size_t length) {
     (void)target;
     (void)bytes;
     (void)length;
-    return 0;
-#endif
-}
-
-size_t zsil_jit_patch_batch(const ZsilJitPatch *patches, size_t count) {
-#if defined(__APPLE__) && defined(__aarch64__)
-    if (!zsil_jit_can_patch() || !count) return 0;
-    size_t done = 0;
-    if (gScriptCanBatch) {
-        done = (size_t)zsil_brk_patch_batch(patches, count);
-        if (done > count) done = 0;
-    } else {
-        while (done < count && zsil_brk_patch((void *)(uintptr_t)patches[done].target, patches[done].bytes,
-                                              patches[done].length)) done++;
-    }
-    for (size_t i = 0; i < done; i++) {
-        sys_icache_invalidate((void *)(uintptr_t)patches[i].target, patches[i].length);
-    }
-    return done;
-#else
-    (void)patches;
-    (void)count;
     return 0;
 #endif
 }
