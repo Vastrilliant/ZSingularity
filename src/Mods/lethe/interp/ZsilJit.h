@@ -29,6 +29,14 @@ void *zsil_jit_prepare_region(void *addr, size_t len);
 int zsil_jit_acquire(void);
 int zsil_jit_can_patch(void);
 int zsil_jit_patch_code(void *target, const void *bytes, size_t length);
+typedef struct {
+    uint64_t target;
+    uint32_t length;
+    uint32_t reserved;
+    uint8_t bytes[16];
+} ZsilJitPatch;
+
+size_t zsil_jit_patch_batch(const ZsilJitPatch *patches, size_t count);
 void zsil_jit_detach(void);
 int zsil_jit_is_acquired(void);
 int zsil_jit_uses_pool(void);

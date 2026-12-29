@@ -723,33 +723,77 @@ static int detour_is_interop_site(void *target) {
     return 0;
 }
 
-static int detour_prepatch_site_locked(void *target) {
+typedef struct {
+    ZsilJitPatch *patches;
+    ZsilDetourRecord **records;
+    size_t count;
+    size_t capacity;
+} ZsilDetourBatch;
+
+static int detour_batch_add_locked(ZsilDetourBatch *batch, void *target) {
+    uintptr_t cave = 0;
+    void **slot = NULL;
     void *trampoline = NULL;
-    if (find_record(target) || !detour_prepare_pool(target, NULL, &trampoline)) return 0;
+    if (find_record(target) || zs_hook_il2cpp_slot(target) || a64_patched_site((uintptr_t)target, &cave, &slot)) return 0;
+    if (batch->count == batch->capacity) {
+        size_t capacity = batch->capacity ? batch->capacity * 2 : 512;
+        ZsilJitPatch *patches = (ZsilJitPatch *)realloc(batch->patches, capacity * sizeof(*patches));
+        if (!patches) return 0;
+        batch->patches = patches;
+        ZsilDetourRecord **records = (ZsilDetourRecord **)realloc(batch->records, capacity * sizeof(*records));
+        if (!records) return 0;
+        batch->records = records;
+        batch->capacity = capacity;
+    }
+    if (!detour_prepare_pool(target, NULL, &trampoline)) return 0;
     ZsilDetourRecord *rec = find_record(target);
-    if (!rec->stub) return 0;
+    if (!rec || !rec->stub) return 0;
     uint32_t jump[4];
     size_t length = detour_entry_jump(rec, jump);
-    if (!length || !detour_patch_code(target, jump, length)) return 0;
-    rec->patched = 1;
+    if (!length) return 0;
+    ZsilJitPatch *patch = &batch->patches[batch->count];
+    memset(patch, 0, sizeof(*patch));
+    patch->target = (uint64_t)(uintptr_t)target;
+    patch->length = (uint32_t)length;
+    memcpy(patch->bytes, jump, length);
+    batch->records[batch->count] = rec;
+    batch->count++;
     return 1;
+}
+
+static int detour_batch_flush_locked(ZsilDetourBatch *batch) {
+    int patched = 0;
+    size_t next = 0;
+    while (next < batch->count) {
+        size_t done = zsil_jit_patch_batch(batch->patches + next, batch->count - next);
+        for (size_t i = 0; i < done; i++) batch->records[next + i]->patched = 1;
+        patched += (int)done;
+        next += done;
+        if (next < batch->count) {
+            detour_log(2, "could not pre-patch %p", (void *)(uintptr_t)batch->patches[next].target);
+            next++;
+        }
+    }
+    free(batch->patches);
+    free(batch->records);
+    memset(batch, 0, sizeof(*batch));
+    return patched;
 }
 
 int zsil_detour_prepatch(const char *manifestPath) {
     if (!manifestPath || strlen(manifestPath) >= sizeof(gManifestPath)) return 0;
     DETOUR_LOCK();
     strcpy(gManifestPath, manifestPath);
-    int patched = 0;
     if (!detour_locate_image()) {
         detour_log(2, "UnityFramework is not loaded, no hook sites patched");
         DETOUR_UNLOCK();
         return 0;
     }
+    ZsilDetourBatch batch = { 0 };
     size_t sites = sizeof(kInteropHookSites) / sizeof(kInteropHookSites[0]);
     for (size_t i = 0; zsil_jit_can_patch() && i < sites; i++) {
         void *target = il2cpp_locate_locked(kInteropHookSites[i]);
-        if (target && detour_prepatch_site_locked(target)) patched++;
-        else detour_log(2, "could not pre-patch %s", kInteropHookSites[i]);
+        if (!target || !detour_batch_add_locked(&batch, target)) detour_log(2, "could not pre-patch %s", kInteropHookSites[i]);
     }
     char line[64] = { 0 };
     FILE *file = fopen(gManifestPath, "r");
@@ -757,7 +801,7 @@ int zsil_detour_prepatch(const char *manifestPath) {
     while (current && zsil_jit_can_patch() && fgets(line, sizeof(line), file)) {
         uintptr_t offset = (uintptr_t)strtoull(line, NULL, 16);
         if (!offset || offset >= gImageSize || (offset & 3)) continue;
-        if (detour_prepatch_site_locked((void *)(gImageBase + offset))) patched++;
+        detour_batch_add_locked(&batch, (void *)(gImageBase + offset));
     }
     if (file) fclose(file);
     if (!current) {
@@ -767,6 +811,7 @@ int zsil_detour_prepatch(const char *manifestPath) {
             fclose(file);
         }
     }
+    int patched = detour_batch_flush_locked(&batch);
     detour_log(1, "pre-patched %d hook sites", patched);
     DETOUR_UNLOCK();
     return patched;
