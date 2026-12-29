@@ -193,6 +193,7 @@ namespace ZsilBootstrap
                         ZsilCecilShim.Install();
                         ZsilLocatorShim.Install();
                         ZsilStubPatcher.Install();
+                        ZsilServerInfoFix.Install();
                     }
                 }
                 catch (Exception ex)
