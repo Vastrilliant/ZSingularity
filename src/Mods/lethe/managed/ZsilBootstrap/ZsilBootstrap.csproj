@@ -24,6 +24,7 @@
     <Compile Include="InteropFixups.cs" />
     <Compile Include="InteropLogger.cs" />
     <Compile Include="ServerInfoFix.cs" />
+    <Compile Include="MissingReferences.cs" />
   </ItemGroup>
 
   <ItemGroup>

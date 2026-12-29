@@ -24,6 +24,7 @@ namespace ZsilBootstrap
             Dictionary<string, (string Namespace, string Name)> renamed = FixGameAssembly(interopDir, parameters);
             FixReferences(interopDir, parameters, renamed);
             FixWebRequest(interopDir, parameters);
+            FixImgui(interopDir, parameters);
         }
 
         private static Dictionary<string, (string Namespace, string Name)> FixGameAssembly(string interopDir, ReaderParameters parameters)
@@ -38,6 +39,7 @@ namespace ZsilBootstrap
             if (schema != null)
             {
                 addRequest.Parameters[0].Name = "httpApiSchema";
+                RenameProperty(schema.Properties.FirstOrDefault(property => property.PropertyType.FullName == "System.String" && property.SetMethod != null), "_url");
                 RenameProperty(schema.Properties.SingleOrDefault(property => property.PropertyType.Name == "DelegateEventString" && property.SetMethod != null), "_responseEvent");
                 Rename(module, schema, "Server", "HttpApiSchema", renamed);
             }
@@ -147,6 +149,76 @@ namespace ZsilBootstrap
             il.Emit(OpCodes.Ret);
             request.Methods.Add(post);
             Save(assembly, path);
+        }
+
+        private static void FixImgui(string interopDir, ReaderParameters parameters)
+        {
+            string path = Path.Combine(interopDir, "UnityEngine.IMGUIModule.dll");
+            using var assembly = AssemblyDefinition.ReadAssembly(path, parameters);
+            ModuleDefinition module = assembly.MainModule;
+            bool changed = AddButton(module);
+            changed |= AddScrollView(module, "UnityEngine.GUILayoutOption[]");
+            changed |= AddScrollView(module, "Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppReferenceArray`1<UnityEngine.GUILayoutOption>");
+            if (changed) Save(assembly, path);
+        }
+
+        private static bool AddButton(ModuleDefinition module)
+        {
+            TypeDefinition gui = module.GetType("UnityEngine.GUI");
+            MethodDefinition target = FindSignature(gui, "Button", "UnityEngine.Rect", "UnityEngine.GUIContent", "UnityEngine.GUIStyle");
+            MethodDefinition temp = FindSignature(module.GetType("UnityEngine.GUIContent"), "Temp", "System.String");
+            if (target == null || temp == null || FindSignature(gui, "Button", "UnityEngine.Rect", "System.String", "UnityEngine.GUIStyle") != null) return false;
+
+            var button = new MethodDefinition("Button",
+                MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig, target.ReturnType);
+            button.Parameters.Add(new ParameterDefinition("position", ParameterAttributes.None, target.Parameters[0].ParameterType));
+            button.Parameters.Add(new ParameterDefinition("text", ParameterAttributes.None, temp.Parameters[0].ParameterType));
+            button.Parameters.Add(new ParameterDefinition("style", ParameterAttributes.None, target.Parameters[2].ParameterType));
+            ILProcessor il = button.Body.GetILProcessor();
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Call, temp);
+            il.Emit(OpCodes.Ldarg_2);
+            il.Emit(OpCodes.Call, target);
+            il.Emit(OpCodes.Ret);
+            gui.Methods.Add(button);
+            return true;
+        }
+
+        private static bool AddScrollView(ModuleDefinition module, string options)
+        {
+            TypeDefinition layout = module.GetType("UnityEngine.GUILayout");
+            const string style = "UnityEngine.GUIStyle";
+            MethodDefinition target = FindSignature(layout, "BeginScrollView", "UnityEngine.Vector2", "System.Boolean", "System.Boolean", style, style, style, options);
+            MethodDefinition none = module.GetType(style)?.Methods.FirstOrDefault(method => method.Name == "get_none" && method.IsStatic);
+            if (target == null || none == null || FindSignature(layout, "BeginScrollView", "UnityEngine.Vector2", style, style, options) != null) return false;
+
+            var scroll = new MethodDefinition("BeginScrollView",
+                MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig, target.ReturnType);
+            string[] names = { "scrollPosition", "horizontalScrollbar", "verticalScrollbar", "options" };
+            int[] sources = { 0, 3, 4, 6 };
+            for (int i = 0; i < names.Length; i++)
+            {
+                scroll.Parameters.Add(new ParameterDefinition(names[i], ParameterAttributes.None, target.Parameters[sources[i]].ParameterType));
+            }
+            ILProcessor il = scroll.Body.GetILProcessor();
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldc_I4_0);
+            il.Emit(OpCodes.Ldc_I4_0);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Ldarg_2);
+            il.Emit(OpCodes.Call, none);
+            il.Emit(OpCodes.Ldarg_3);
+            il.Emit(OpCodes.Call, target);
+            il.Emit(OpCodes.Ret);
+            layout.Methods.Add(scroll);
+            return true;
+        }
+
+        private static MethodDefinition FindSignature(TypeDefinition type, string name, params string[] arguments)
+        {
+            return type?.Methods.FirstOrDefault(method => method.Name == name && method.IsStatic &&
+                method.Parameters.Select(parameter => parameter.ParameterType.FullName).SequenceEqual(arguments));
         }
 
         private static bool IsStringPair(MethodDefinition method, string name)

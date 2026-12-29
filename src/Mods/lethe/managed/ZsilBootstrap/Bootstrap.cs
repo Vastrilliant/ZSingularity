@@ -283,6 +283,8 @@ namespace ZsilBootstrap
             if (instance == null) return -1;
             MethodInfo execute = chainloaderType.GetMethod("Execute", BindingFlags.Public | BindingFlags.Instance);
             if (execute == null) return -1;
+            ZsilMissingReferences.Report(Environment.GetEnvironmentVariable("ZSIL_STATIC_DIR"), Environment.GetEnvironmentVariable("ZSIL_INTEROP_DIR"),
+                Environment.GetEnvironmentVariable("ZSIL_RUNTIME_DIR"));
             try
             {
                 execute.Invoke(instance, null);
@@ -303,7 +305,7 @@ namespace ZsilBootstrap
         public static string PrebuiltMarker(string metadata, string unityVersion)
         {
             long metadataSize = File.Exists(metadata) ? new FileInfo(metadata).Length : -1;
-            return (unityVersion ?? "") + "|" + metadataSize + "|v3";
+            return (unityVersion ?? "") + "|" + metadataSize + "|v4";
         }
 
         public static bool HasPrebuiltInterop(string metadata, string unityVersion, string interopDir)
