@@ -32,7 +32,7 @@ typedef struct ZsilDetourRecord {
     uint8_t *stub;
     uint8_t *stubWritable;
     int patched;
-    int deferred;
+    int reported;
     void *restore;
 } ZsilDetourRecord;
 
