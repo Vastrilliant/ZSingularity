@@ -463,7 +463,7 @@ static NSData *LRMatchPacketID(NSData *data, NSNumber *packetID) {
             [auth isKindOfClass:NSDictionary.class] && [auth[@"authCode"] isKindOfClass:NSString.class] && [auth[@"authCode"] length]) {
             userAuth = auth;
         }
-        if ([lower hasSuffix:@"/login/signinasgoogle"] || [lower hasSuffix:@"/login/signinasapple"] || [lower hasSuffix:@"/login/signinasguest"]) {
+        if ([lower hasSuffix:@"/login/signinasgoogle"] || [lower hasSuffix:@"/login/signinasapple"] || [lower hasSuffix:@"/login/signinasguest"] || [lower hasSuffix:@"/login/signinasnewguest"]) {
             body = LRSteamLogin(packet);
             if (!body) return [self fail:@"no valid Lethe token, run /lethelogin"];
             path = @"/login/SignInAsSteam";
