@@ -253,6 +253,7 @@ export const LETHE_SITES = [
   ["StorySystem.StoryDataParser.GetEffectText(bool,string)", 0x378a1ec, 684, "a9bc5ff8a90157f6a9024ff4a9037bfd9100c3fdaa0203f3"],
   ["CoinModel.Init()", 0x39d5bb4, 132, "a9be4ff4a9017bfd910043fdaa0003f3f003f574396e7e88"],
   ["CoinModel.GetCoinScaleAdder(BattleActionModel,BattleUnitModel)", 0x39d9688, 236, "a9bb67faa9015ff8a90257f6a9034ff4a9047bfd910103fd"],
+  ["Server.HttpApiRequester.AddRequest(AJJLBAIDLEL,int)", 0x40005b8, 416, "d10143ff6d0123e9a90257f6a9034ff4a9047bfd910103fd"],
   ["BattleUI.PassiveUIManager.SetData()", 0x40a0f60, 1920, "d101c3ffa9016ffca90267faa9035ff8a90457f6a9054ff4"],
   ["BattleUI.Information.UnitInformationLeftSideIllust.SetIllustSprite(Sprite)", 0x40e7a88, 888, "d101c3ff6d012beb6d0223e9a9035ff8a90457f6a9054ff4"],
   ["BattleUI.Operation.NewOperationController.EquipDefense(bool,SinActionModel)", 0x413dca4, 1548, "a9ba6ffca90167faa9025ff8a90357f6a9044ff4a9057bfd"],
