@@ -430,7 +430,7 @@ static void zsil_init_mmap_hook(void) {
     gRealMmap = (void *(*)(void *, size_t, int, int, int, off_t))dlsym(RTLD_NEXT, "mmap");
 }
 
-#define ZSIL_JIT_POOL_SIZE (128u * 1024u * 1024u)
+#define ZSIL_JIT_POOL_SIZE (512u * 1024u * 1024u)
 
 static uintptr_t gPool;
 static size_t gPoolSize;
