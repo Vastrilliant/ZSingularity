@@ -303,7 +303,7 @@ namespace ZsilBootstrap
         public static string PrebuiltMarker(string metadata, string unityVersion)
         {
             long metadataSize = File.Exists(metadata) ? new FileInfo(metadata).Length : -1;
-            return (unityVersion ?? "") + "|" + metadataSize + "|v2";
+            return (unityVersion ?? "") + "|" + metadataSize + "|v3";
         }
 
         public static bool HasPrebuiltInterop(string metadata, string unityVersion, string interopDir)
@@ -477,6 +477,9 @@ namespace ZsilBootstrap
                 return false;
             }
             object runtime = create.Invoke(null, new object[] { config });
+            Type loggerExtensionsType = Type.GetType("Il2CppInterop.Common.LoggerExtensions, Il2CppInterop.Common");
+            MethodInfo addLogger = loggerExtensionsType?.GetMethod("AddLogger", BindingFlags.Public | BindingFlags.Static);
+            addLogger?.MakeGenericMethod(runtimeType).Invoke(null, new object[] { runtime, new ZsilInteropLogger() });
             Type harmonyType = Type.GetType("Il2CppInterop.HarmonySupport.HarmonySupport, Il2CppInterop.HarmonySupport");
             MethodInfo addHarmony = harmonyType != null
                 ? harmonyType.GetMethod("AddHarmonySupport", BindingFlags.Public | BindingFlags.Static)

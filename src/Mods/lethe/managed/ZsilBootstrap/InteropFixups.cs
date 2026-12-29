@@ -38,7 +38,7 @@ namespace ZsilBootstrap
             if (schema != null)
             {
                 addRequest.Parameters[0].Name = "httpApiSchema";
-                RenameProperty(SingleProperty(schema, type => type.Name == "DelegateEventString"), "_responseEvent");
+                RenameProperty(schema.Properties.SingleOrDefault(property => property.PropertyType.Name == "DelegateEventString" && property.SetMethod != null), "_responseEvent");
                 Rename(module, schema, "Server", "HttpApiSchema", renamed);
             }
 
