@@ -1,6 +1,7 @@
+import { LETHE_SITES } from "./lethe-sites.js";
+
 const ARM64 = 0x0100000c;
 const STUB_WORDS = 3;
-const CAVE_STRIDE = 48;
 const CAVE_ORIG_OFFSET = 16;
 const SLOT_SIZE = 8;
 const BR_X16 = 0xd61f0200;
@@ -151,6 +152,69 @@ function stubWords(pc, target) {
   return [a, (ADD_X16_BASE | ((target % PAGE) << 10)) >>> 0, BR_X16];
 }
 
+function signExtend(value, bits) {
+  return value >= 2 ** (bits - 1) ? value - 2 ** bits : value;
+}
+
+function branchWord(pc, target) {
+  const delta = (target - pc) / 4;
+  if (delta < -(2 ** 25) || delta >= 2 ** 25) return null;
+  return (0x14000000 | (delta & 0x3ffffff)) >>> 0;
+}
+
+function jumpWords(pc, target) {
+  const short = branchWord(pc, target);
+  return short === null ? stubWords(pc, target) : [short];
+}
+
+function relocate(words, from, to) {
+  const count = words.length;
+  const inside = (va) => va >= from && va < from + count * 4;
+  const emit = (positions) => {
+    const out = [];
+    const starts = [];
+    const resolve = (va) => (inside(va) ? positions[(va - from) / 4] : va);
+    for (let i = 0; i < count; i++) {
+      const w = words[i];
+      const pc = from + i * 4;
+      const here = () => to + out.length * 4;
+      starts.push(here());
+      const top = w >>> 26;
+      const conditional = ((w & 0xff000010) >>> 0) === 0x54000000 || ((w & 0x7e000000) >>> 0) === 0x34000000;
+      const bit = ((w & 0x7e000000) >>> 0) === 0x36000000;
+      if (top === 5) {
+        const jump = jumpWords(here(), resolve(pc + signExtend(w & 0x3ffffff, 26) * 4));
+        if (!jump) return null;
+        out.push(...jump);
+      } else if (conditional || bit) {
+        const width = bit ? 14 : 19;
+        const target = resolve(pc + signExtend((w >>> 5) & (2 ** width - 1), width) * 4);
+        const jump = jumpWords(here() + 8, target);
+        if (!jump) return null;
+        out.push(((w & ~((2 ** width - 1) << 5)) | (2 << 5)) >>> 0, branchWord(here() + 4, here() + 8 + jump.length * 4), ...jump);
+      } else if (((w & 0x1f000000) >>> 0) === 0x10000000) {
+        const imm = signExtend(((w >>> 5) & 0x7ffff) * 4 + ((w >>> 29) & 3), 21);
+        const value = w >>> 31 ? Math.floor(pc / PAGE) * PAGE + imm * PAGE : pc + imm;
+        const page = adrp(w & 31, here(), value);
+        if (page === null) return null;
+        out.push(page);
+        if (value % PAGE) out.push((0x91000000 | ((value % PAGE) << 10) | ((w & 31) << 5) | (w & 31)) >>> 0);
+      } else if (top === 37 || ((w & 0x3b000000) >>> 0) === 0x18000000) {
+        return null;
+      } else {
+        out.push(w);
+      }
+    }
+    const back = jumpWords(to + out.length * 4, from + count * 4);
+    if (!back) return null;
+    out.push(...back);
+    return { out, starts };
+  };
+  const first = emit(words.map(() => to));
+  const second = first && emit(first.starts);
+  return second && second.out;
+}
+
 function decodeAdrp(w, pc) {
   let imm = (((w >>> 5) & 0x7ffff) << 2) | ((w >>> 29) & 3);
   if (imm & (1 << 20)) imm -= 2 ** 21;
@@ -244,9 +308,11 @@ async function existingCave(read, segments, text, off) {
   const w0 = u32(w, 0);
   const w1 = u32(w, 4);
   const w2 = u32(w, 8);
-  if (((w0 & 0x9f00001f) >>> 0) !== ADRP_X16_BASE || ((w1 & 0xffc003ff) >>> 0) !== ADD_X16_BASE || w2 !== BR_X16) return false;
   const va = text.vmaddr + (off - text.fileoff);
-  const cave = decodeAdrp(w0, va) + ((w1 >>> 10) & 0xfff);
+  let cave;
+  if (w0 >>> 26 === 5) cave = va + signExtend(w0 & 0x3ffffff, 26) * 4;
+  else if (((w0 & 0x9f00001f) >>> 0) === ADRP_X16_BASE && ((w1 & 0xffc003ff) >>> 0) === ADD_X16_BASE && w2 === BR_X16) cave = decodeAdrp(w0, va) + ((w1 >>> 10) & 0xfff);
+  else return false;
   const caveOff = vaToOff(segments, cave);
   if (caveOff === null) return false;
   const c = await read(caveOff, 16);
@@ -457,20 +523,24 @@ export async function findHookSites(read, onProgress, skip = new Set()) {
     if (onProgress) onProgress(Math.min(1, (pos - text.fileoff + len) / text.filesize));
   }
 
-  let caveVa = Math.ceil(text.usedEnd / 16) * 16;
+  const caveStart = Math.ceil(text.usedEnd / 16) * 16;
   const caveLimit = text.vmaddr + Math.min(text.vmsize, text.filesize);
+  let caveVa = caveStart;
   let slotVa = Math.ceil(data.usedEnd / 8) * 8;
   const slotLimit = data.vmaddr + data.vmsize;
-  while (caveVa + CAVE_STRIDE <= caveLimit) {
-    const usedOff = vaToOff(segments, caveVa);
-    if (usedOff === null) break;
-    const used = await read(usedOff, CAVE_STRIDE);
-    if (used.every((b) => b === 0)) break;
-    const u0 = u32(used, 0);
-    const u1 = u32(used, 4);
-    if (((u0 & 0x9f00001f) >>> 0) !== ADRP_X16_BASE || ((u1 & 0xffc003ff) >>> 0) !== LDR_X16_BASE) break;
-    slotVa = Math.max(slotVa, decodeAdrp(u0, caveVa) + (((u1 >>> 10) & 0xfff) << 3) + SLOT_SIZE);
-    caveVa += CAVE_STRIDE;
+  const startOff = vaToOff(segments, caveStart);
+  if (startOff !== null && caveLimit - caveStart >= 16) {
+    const area = await read(startOff, caveLimit - caveStart);
+    let last = area.length - 1;
+    while (last >= 0 && area[last] === 0) last--;
+    caveVa = Math.ceil((caveStart + last + 1) / 8) * 8;
+    for (let o = 0; o + 16 <= area.length && o <= last; o += 4) {
+      const u0 = u32(area, o);
+      const u1 = u32(area, o + 4);
+      if (((u0 & 0x9f00001f) >>> 0) !== ADRP_X16_BASE || ((u1 & 0xffc003ff) >>> 0) !== LDR_X16_BASE) continue;
+      if (u32(area, o + 8) !== CBZ_X16_PLUS8 || u32(area, o + 12) !== BR_X16) continue;
+      slotVa = Math.max(slotVa, decodeAdrp(u0, caveStart + o) + (((u1 >>> 10) & 0xfff) << 3) + SLOT_SIZE);
+    }
   }
 
   const patches = [];
@@ -505,32 +575,49 @@ export async function findHookSites(read, onProgress, skip = new Set()) {
     sites.push({ name, offset, words: [u32(entry, 0), u32(entry, 4), u32(entry, 8)] });
   }
 
+  const taken = new Set(sites.map((h) => h.offset));
+  let stale = 0;
+  for (const [name, va, size, hex] of LETHE_SITES) {
+    if (skip.has(name)) continue;
+    const offset = vaToOff(segments, va);
+    if (offset === null) { stale++; continue; }
+    if (taken.has(offset)) continue;
+    if (await existingCave(read, segments, text, offset)) { already.push(name); continue; }
+    const expected = hexWords(hex);
+    const current = await read(offset, Math.max(4, expected.length * 4));
+    if (!expected.length || expected.some((w, i) => u32(current, i * 4) !== w)) { stale++; continue; }
+    const count = size >= STUB_WORDS * 4 ? STUB_WORDS : 1;
+    sites.push({ name, offset, words: Array.from(expected.slice(0, count)) });
+  }
+  if (stale) problems.push(stale + " Lethe sites do not match this game build, regenerate lethe-sites.js");
+
   for (const hit of sites) {
     const { name } = hit;
-    if (!hit.words.every(pcIndependent)) { problems.push(name + ": entry instructions are position dependent"); continue; }
-    if (caveVa + CAVE_STRIDE > caveLimit) { problems.push(name + ": no room for a trampoline"); continue; }
-    if (slotVa + SLOT_SIZE > slotLimit) { problems.push(name + ": no room for a hook slot"); continue; }
     const funcVa = text.vmaddr + (hit.offset - text.fileoff);
-    const entry = stubWords(funcVa, caveVa);
+    const count = hit.words.length;
+    const moved = relocate(hit.words, funcVa, caveVa + CAVE_ORIG_OFFSET);
+    if (!moved) { problems.push(name + ": entry instructions cannot be relocated"); continue; }
+    const length = CAVE_ORIG_OFFSET + moved.length * 4;
+    if (caveVa + length > caveLimit) { problems.push(name + ": no room for a trampoline"); continue; }
+    if (slotVa + SLOT_SIZE > slotLimit) { problems.push(name + ": no room for a hook slot"); continue; }
+    const short = count === 1 ? branchWord(funcVa, caveVa) : null;
+    const entry = count === 1 ? short && [short] : stubWords(funcVa, caveVa);
     const caveOff = vaToOff(segments, caveVa);
-    if (!entry || caveOff === null) { problems.push(name + ": trampoline out of range"); continue; }
-    const area = await read(caveOff, CAVE_STRIDE);
-    if (area.some((b) => b !== 0)) { problems.push(name + ": trampoline area is not empty"); continue; }
-    const back = stubWords(caveVa + 28, funcVa + STUB_WORDS * 4);
     const slotAdrp = adrp(16, caveVa, slotVa);
-    if (!back || slotAdrp === null) { problems.push(name + ": trampoline out of range"); continue; }
+    if (!entry || caveOff === null || slotAdrp === null) { problems.push(name + ": trampoline out of range"); continue; }
+    const area = await read(caveOff, length);
+    if (area.some((b) => b !== 0)) { problems.push(name + ": trampoline area is not empty"); continue; }
     const cave = [
       slotAdrp,
       (LDR_X16_BASE | (((slotVa % PAGE) >> 3) << 10)) >>> 0,
       CBZ_X16_PLUS8,
       BR_X16,
-      ...hit.words,
-      ...back,
+      ...moved,
     ];
     patches.push({ offset: caveOff, bytes: wordsToBytes(cave) });
     patches.push({ offset: hit.offset, bytes: wordsToBytes(entry) });
     applied.push(name);
-    caveVa += CAVE_STRIDE;
+    caveVa = Math.ceil((caveVa + length) / 8) * 8;
     slotVa += SLOT_SIZE;
   }
   patches.sort((a, b) => a.offset - b.offset);
