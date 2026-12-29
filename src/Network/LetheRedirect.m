@@ -15,6 +15,8 @@ static NSString * const kLetheLoggingKey = @"letheRequestLogging";
 static NSString * const kLetheModeKey = @"letheMode";
 static NSString * const kLetheServerHost = @"api.lethelc.site";
 static NSString * const kLetheMarkerHost = @"zs-lethe.invalid";
+static NSString * const kLetheOutgoingKey = @"ZSLetheOutgoing";
+static NSString * const kLetheManagedKey = @"ZSLetheManaged";
 static const NSUInteger kLetheMaxBodyLog = 1500;
 
 static BOOL gLetheLogging;
@@ -75,13 +77,23 @@ static BOOL LRIsOfficialRequest(NSURLRequest *request) {
     return LRContainsAny(host, @[@"limbus", @"projectmoon"]) && !LRIsAssetRequest(request);
 }
 
+static BOOL LRIsManagedLetheRequest(NSURLRequest *request) {
+    NSString *path = request.URL.path.lowercaseString ?: @"";
+    return [request.URL.host.lowercaseString isEqualToString:kLetheServerHost] &&
+           ![NSURLProtocol propertyForKey:kLetheOutgoingKey inRequest:request] &&
+           ([path hasPrefix:@"/login/"] || [path hasPrefix:@"/api/"]) &&
+           ![path isEqualToString:@"/login/signinassteam"];
+}
+
 static NSURLRequest *LRRoute(NSURLRequest *request, BOOL *blocked) {
     if (blocked) *blocked = NO;
-    if (!gLetheMode || ![request isKindOfClass:NSURLRequest.class] || !LRIsOfficialRequest(request)) return request;
+    if (!gLetheMode || ![request isKindOfClass:NSURLRequest.class]) return request;
+    BOOL managed = LRIsManagedLetheRequest(request);
+    if (!managed && !LRIsOfficialRequest(request)) return request;
 
     NSString *host = request.URL.host.lowercaseString;
     NSString *path = request.URL.path ?: @"";
-    BOOL drop = !LRIsAPIHost(host);
+    BOOL drop = !managed && !LRIsAPIHost(host);
 
     NSMutableURLRequest *routed = [request mutableCopy];
     if (drop) {
@@ -96,6 +108,7 @@ static NSURLRequest *LRRoute(NSURLRequest *request, BOOL *blocked) {
         components.port = nil;
         routed.URL = components.URL;
         [routed setValue:nil forHTTPHeaderField:@"Host"];
+        if (managed) [NSURLProtocol setProperty:@YES forKey:kLetheManagedKey inRequest:routed];
     }
     ZLog(@"[Lethe] %@ %@%@", drop ? @"blocked" : @"routed", host, path);
     return routed;
@@ -446,7 +459,8 @@ static NSData *LRMatchPacketID(NSData *data, NSNumber *packetID) {
         if (![packet isKindOfClass:NSDictionary.class]) return [self fail:@"body is not a JSON object"];
         packetID = packet[@"packetId"];
         NSDictionary *auth = packet[@"userAuth"];
-        if ([auth isKindOfClass:NSDictionary.class] && [auth[@"authCode"] isKindOfClass:NSString.class] && [auth[@"authCode"] length]) {
+        if (![NSURLProtocol propertyForKey:kLetheManagedKey inRequest:self.request] &&
+            [auth isKindOfClass:NSDictionary.class] && [auth[@"authCode"] isKindOfClass:NSString.class] && [auth[@"authCode"] length]) {
             userAuth = auth;
         }
         if ([lower hasSuffix:@"/login/signinasgoogle"] || [lower hasSuffix:@"/login/signinasapple"] || [lower hasSuffix:@"/login/signinasguest"]) {
@@ -465,6 +479,7 @@ static NSData *LRMatchPacketID(NSData *data, NSNumber *packetID) {
     outgoing.HTTPMethod = self.request.HTTPMethod;
     outgoing.HTTPBody = body;
     if (body.length) [outgoing setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+    [NSURLProtocol setProperty:@YES forKey:kLetheOutgoingKey inRequest:outgoing];
 
     NSNumber *responseID = LRResponsePacketID(packetID);
     CFRunLoopRef loop = (CFRunLoopRef)CFRetain(CFRunLoopGetCurrent());
