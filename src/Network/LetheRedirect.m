@@ -211,11 +211,34 @@ static void LRWatchReplies(void) {
     });
 }
 
+static void LRProbeLoginState(void) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        void *selectorClass = [IL2CppBridge classNamed:"ServerSelector" inNamespace:"ServerConfig" assemblyContains:"Assembly-CSharp"];
+        const void *getInstance = selectorClass ? [IL2CppBridge methodOnClass:selectorClass name:"get_Instance" argCount:0] : NULL;
+        void *exception = NULL;
+        void *selector = getInstance ? [IL2CppBridge invokeMethod:getInstance onInstance:NULL args:NULL outException:&exception] : NULL;
+        if (!selector || exception) {
+            ZLog(@"[Lethe] probe: no ServerSelector (class=%p method=%p)", selectorClass, getInstance);
+            return;
+        }
+        void *server = *(void **)((uint8_t *)selector + 0x28);
+        int32_t state = *(int32_t *)((uint8_t *)selector + 0x38);
+        void *managerClass = [IL2CppBridge classNamed:"LoginInfoManager" inNamespace:"" assemblyContains:"Assembly-CSharp"];
+        void *manager = managerClass ? [IL2CppBridge findFirstLiveInstanceOfClass:managerClass] : NULL;
+        int32_t account = manager ? *(int32_t *)((uint8_t *)manager + 0x28) : -1;
+        ZLog(@"[Lethe] probe: selectedServer=%p selectorState=%d accountType=%d", server, state, account);
+    });
+}
+
 static void LRLogRequest(NSString *creator, NSURLRequest *request, NSData *uploadData) {
     if (!gLetheLogging || ![request isKindOfClass:NSURLRequest.class]) return;
 
     NSURL *url = request.URL;
     NSString *host = url.host.lowercaseString ?: @"";
+    if ([url.path hasSuffix:@"/serverinfos.json"]) {
+        ZLog(@"[Lethe] %@ %@ %@%@", creator, request.HTTPMethod, host, url.path);
+        LRProbeLoginState();
+    }
     if (LRContainsAny(host, @[@"github"])) return;
     if ([host containsString:@"limbuscompanyapi"]) LRWatchReplies();
 
