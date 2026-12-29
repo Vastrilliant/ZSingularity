@@ -14,6 +14,7 @@ namespace ZsilBootstrap
         private const string SourcePlatform = "windows";
         private const string TargetPlatform = "ios";
         private const int MaxLength = 65536;
+        private const string ApplicationType = "UnityEngine.Application, UnityEngine.CoreModule";
         private static bool s_installed;
 
         public static void Install()
@@ -36,10 +37,11 @@ namespace ZsilBootstrap
             {
                 if (__result == null || __result.Length < 2 || __result.Length > MaxLength || __result[0] != (byte)'[') return;
                 byte[] bytes = __result;
-                string patched = Rewrite(Encoding.UTF8.GetString(bytes));
+                string version = Type.GetType(ApplicationType)?.GetProperty("version", BindingFlags.Public | BindingFlags.Static)?.GetValue(null) as string;
+                string patched = Rewrite(Encoding.UTF8.GetString(bytes), version);
                 if (patched == null) return;
                 __result = Encoding.UTF8.GetBytes(patched);
-                Console.WriteLine("[ZsilBootstrap] added " + TargetPlatform + " entry to server info");
+                Console.WriteLine("[ZsilBootstrap] added " + TargetPlatform + " server info for client " + version);
             }
             catch (Exception ex)
             {
@@ -47,21 +49,34 @@ namespace ZsilBootstrap
             }
         }
 
-        internal static string Rewrite(string json)
+        internal static string Rewrite(string json, string version)
         {
             if (!json.Contains("\"serverId\"") || !json.Contains("\"platform\"")) return null;
             if (!(JsonNode.Parse(json) is JsonArray servers)) return null;
             var entries = servers.OfType<JsonObject>().ToList();
-            if (entries.Any(entry => (string)entry["platform"] == TargetPlatform)) return null;
-            var sources = entries.Where(entry => (string)entry["platform"] == SourcePlatform).ToList();
-            if (sources.Count == 0) return null;
-            foreach (JsonObject source in sources)
+            var targets = entries.Where(entry => (string)entry["platform"] == TargetPlatform).ToList();
+            bool changed = false;
+            if (targets.Count == 0)
             {
-                var copy = (JsonObject)source.DeepClone();
-                copy["platform"] = TargetPlatform;
-                servers.Add((JsonNode)copy);
+                foreach (JsonObject source in entries.Where(entry => (string)entry["platform"] == SourcePlatform))
+                {
+                    var copy = (JsonObject)source.DeepClone();
+                    copy["platform"] = TargetPlatform;
+                    servers.Add((JsonNode)copy);
+                    targets.Add(copy);
+                    changed = true;
+                }
             }
-            return servers.ToJsonString();
+            if (!string.IsNullOrEmpty(version))
+            {
+                foreach (JsonObject target in targets)
+                {
+                    if (!(target["versions"] is JsonArray versions) || versions.Any(item => (string)item == version)) continue;
+                    versions.Add((JsonNode)JsonValue.Create(version));
+                    changed = true;
+                }
+            }
+            return changed ? servers.ToJsonString() : null;
         }
     }
 }

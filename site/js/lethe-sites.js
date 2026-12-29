@@ -312,5 +312,6 @@ export const LETHE_SITES = [
   ["UnityEngine.PlayerPrefs.GetString(string)", 0x92038b4, 88, "a9bd57f6a9014ff4a9027bfd910083fdd00134f3397a8668"],
   ["UnityEngine.PlayerPrefs.HasKey(string)", 0x920390c, 392, "d10143ffa9034ff4a9047bfd910103fdaa0003f3f00134f4"],
   ["UnityEngine.SystemInfo.get_deviceUniqueIdentifier()", 0x922243c, 4, "14000001"],
+  ["UnityEngine.Networking.DownloadHandler.get_data()", 0x96ac95c, 12, "f9400008a95a8502d61f0040"],
   ["UnityEngine.Networking.UnityWebRequest.SendWebRequest()", 0x96aeea0, 64, "a9be4ff4a9017bfd910043fdaa0003f397ffffb1b4000100"],
 ];

@@ -115,6 +115,7 @@ def add(t,m,sig=None,src='',u=()):
 for x in out:
     if 'other' in x: continue
     add('System.Type' if x['type']=='Type' else x['type'],x['name'],x.get('sig'),x['mod'],files[x['file']])
+add('UnityEngine.Networking.DownloadHandler','get_data',src='zsil')
 add('UnityEngine.SystemInfo','get_deviceUniqueIdentifier',src='Lethe')
 add('StoryDataParser','GetScriptText',src='Lethe');add('StoryDataParser','GetEffectText',src='Lethe')
 add('UnityEngine.Rendering.Universal.ScriptableRenderPass','Execute',src='Lethe')
