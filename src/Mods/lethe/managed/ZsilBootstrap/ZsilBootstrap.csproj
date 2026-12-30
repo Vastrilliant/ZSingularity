@@ -25,6 +25,7 @@
     <Compile Include="InteropLogger.cs" />
     <Compile Include="ServerInfoFix.cs" />
     <Compile Include="MissingReferences.cs" />
+    <Compile Include="TrampolineAbiFix.cs" />
   </ItemGroup>
 
   <ItemGroup>
