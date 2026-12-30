@@ -65,6 +65,9 @@
     <Reference Include="MonoMod.Utils">
       <HintPath>$(ZsilManagedDir)\MonoMod.Utils.dll</HintPath>
     </Reference>
+    <Reference Include="MonoMod.RuntimeDetour">
+      <HintPath>$(ZsilManagedDir)\MonoMod.RuntimeDetour.dll</HintPath>
+    </Reference>
     <Reference Include="Microsoft.Extensions.Logging.Abstractions">
       <HintPath>$(ZsilManagedDir)\Microsoft.Extensions.Logging.Abstractions.dll</HintPath>
     </Reference>

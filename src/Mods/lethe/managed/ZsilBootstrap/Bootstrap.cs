@@ -190,9 +190,16 @@ namespace ZsilBootstrap
                     Console.WriteLine("[ZsilBootstrap] Il2CppInterop runtime " + (started ? "started" : "not started"));
                     if (started)
                     {
-                        ZsilTrampolineAbiFix.Install();
                         ZsilCecilShim.Install();
                         ZsilLocatorShim.Install();
+                        try
+                        {
+                            ZsilTrampolineAbiFix.Install();
+                        }
+                        catch (Exception ex)
+                        {
+                            Console.WriteLine("[ZsilBootstrap] trampoline ABI fix failed: " + ex);
+                        }
                         ZsilStubPatcher.Install();
                         ZsilServerInfoFix.Install();
                     }

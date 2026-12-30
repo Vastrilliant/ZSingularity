@@ -1,16 +1,23 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
 using HarmonyLib;
 using Il2CppInterop.Runtime;
+using Mono.Cecil;
+using Mono.Cecil.Cil;
+using MonoMod.Cil;
+using MonoMod.RuntimeDetour;
+using FieldAttributes = System.Reflection.FieldAttributes;
+using OpCodes = Mono.Cecil.Cil.OpCodes;
+using TypeAttributes = System.Reflection.TypeAttributes;
 
 namespace ZsilBootstrap
 {
     internal static class ZsilTrampolineAbiFix
     {
         private static readonly Dictionary<int, Type> s_structs = new Dictionary<int, Type>();
+        private static readonly List<ILHook> s_hooks = new List<ILHook>();
         private static ModuleBuilder s_module;
         private static Func<Type, Type> s_nativeType;
 
@@ -20,40 +27,36 @@ namespace ZsilBootstrap
             Type helpers = Type.GetType("Il2CppInterop.Runtime.Injection.TrampolineHelpers, Il2CppInterop.Runtime", true);
             s_nativeType = (Func<Type, Type>)Delegate.CreateDelegate(typeof(Func<Type, Type>), AccessTools.Method(helpers, "NativeType"));
 
-            var harmony = new Harmony("zsil.trampoline-abi");
-            harmony.Patch(AccessTools.Method(patcher, "GenerateNativeToManagedTrampoline"),
-                transpiler: new HarmonyMethod(typeof(ZsilTrampolineAbiFix), nameof(UseStructParameters)));
-            harmony.Patch(AccessTools.Method(patcher, "EmitConvertArgumentToManaged"),
-                transpiler: new HarmonyMethod(typeof(ZsilTrampolineAbiFix), nameof(UseArgumentAddress)));
+            s_hooks.Add(new ILHook(AccessTools.Method(patcher, "GenerateNativeToManagedTrampoline"), UseStructParameters));
+            s_hooks.Add(new ILHook(AccessTools.Method(patcher, "EmitConvertArgumentToManaged"), UseArgumentAddress));
+            Console.WriteLine("[ZsilBootstrap] trampoline ABI fix installed");
         }
 
-        private static IEnumerable<CodeInstruction> UseStructParameters(IEnumerable<CodeInstruction> instructions)
+        private static void UseStructParameters(ILContext il)
         {
-            List<CodeInstruction> code = instructions.ToList();
+            MethodReference replacement = il.Import(AccessTools.Method(typeof(ZsilTrampolineAbiFix), nameof(ParameterNativeType)));
             int replaced = 0;
-            foreach (CodeInstruction instruction in code)
+            foreach (Instruction instruction in il.Instrs)
             {
-                if (instruction.opcode != OpCodes.Ldftn || !(instruction.operand is MethodInfo method) || method.Name != "NativeType") continue;
-                instruction.operand = AccessTools.Method(typeof(ZsilTrampolineAbiFix), nameof(ParameterNativeType));
+                if (instruction.OpCode != OpCodes.Ldftn || !(instruction.Operand is MethodReference method) || method.Name != "NativeType") continue;
+                instruction.Operand = replacement;
                 replaced++;
             }
             if (replaced != 1) throw new InvalidOperationException("parameter type lookup not found, matches=" + replaced);
-            return code;
         }
 
-        private static IEnumerable<CodeInstruction> UseArgumentAddress(IEnumerable<CodeInstruction> instructions)
+        private static void UseArgumentAddress(ILContext il)
         {
-            List<CodeInstruction> code = instructions.ToList();
-            MethodInfo is64 = AccessTools.PropertyGetter(typeof(Environment), nameof(Environment.Is64BitProcess));
+            MethodReference replacement = il.Import(AccessTools.Method(typeof(ZsilTrampolineAbiFix), nameof(PassesStructsByPointer)));
             int replaced = 0;
-            foreach (CodeInstruction instruction in code)
+            foreach (Instruction instruction in il.Instrs)
             {
-                if (instruction.opcode != OpCodes.Call || !Equals(instruction.operand, is64)) continue;
-                instruction.operand = AccessTools.Method(typeof(ZsilTrampolineAbiFix), nameof(PassesStructsByPointer));
+                if (instruction.OpCode != OpCodes.Call || !(instruction.Operand is MethodReference method) ||
+                    method.Name != "get_Is64BitProcess" || method.DeclaringType.FullName != "System.Environment") continue;
+                instruction.Operand = replacement;
                 replaced++;
             }
             if (replaced == 0) throw new InvalidOperationException("struct argument load not found");
-            return code;
         }
 
         private static bool PassesStructsByPointer() => false;
