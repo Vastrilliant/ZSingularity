@@ -26,6 +26,7 @@
     <Compile Include="ServerInfoFix.cs" />
     <Compile Include="MissingReferences.cs" />
     <Compile Include="TrampolineAbiFix.cs" />
+    <Compile Include="AssetNames.cs" />
   </ItemGroup>
 
   <ItemGroup>

@@ -26,6 +26,7 @@ namespace ZsilBootstrap
             FixWebRequest(interopDir, parameters);
             FixImgui(interopDir, parameters);
             FixAssetBundle(interopDir, parameters);
+            FixRandom(interopDir, parameters);
         }
 
         private static Dictionary<string, (string Namespace, string Name)> FixGameAssembly(string interopDir, ReaderParameters parameters)
@@ -120,7 +121,7 @@ namespace ZsilBootstrap
 
         private static void AddStaticDataAdder(ModuleDefinition module)
         {
-            TypeDefinition type = module.GetType(StaticData, "StringStaticDataJson");
+            TypeDefinition type = module.Types.FirstOrDefault(value => value.Namespace == StaticData && value.Name == "StringStaticDataJson");
             PropertyDefinition texts = type?.Properties.FirstOrDefault(property => property.Name == "_textList");
             if (texts?.GetMethod == null || type.Methods.Any(method => method.Name == "AddData")) return;
 
@@ -149,6 +150,8 @@ namespace ZsilBootstrap
             bool changed = AddLoadFromFile(module);
             changed |= AddLoadAsset(module);
             changed |= AddGenericLoadAsset(module);
+            changed |= AddAssetNames(module, "AllAssetNames");
+            changed |= AddAssetNames(module, "GetAllAssetNames");
             if (changed) Save(assembly, path);
         }
 
@@ -243,6 +246,62 @@ namespace ZsilBootstrap
             il.Emit(OpCodes.Ret);
             bundle.Methods.Add(sync);
             return true;
+        }
+
+        private static bool AddAssetNames(ModuleDefinition module, string name)
+        {
+            TypeDefinition bundle = module.GetType("UnityEngine.AssetBundle");
+            MethodDefinition load = bundle?.Methods.FirstOrDefault(method => method.Name == "LoadAllAssetsAsync" &&
+                !method.HasGenericParameters && method.Parameters.Count == 0);
+            MethodDefinition result = module.GetType("UnityEngine.AssetBundleRequest")?.Methods.FirstOrDefault(method => method.Name == "get_allAssets");
+            AssemblyNameReference interop = module.AssemblyReferences.FirstOrDefault(reference => reference.Name == "Il2CppInterop.Runtime");
+            if (load == null || result == null || interop == null || bundle.Methods.Any(method => method.Name == name)) return false;
+
+            AssemblyNameReference bootstrap = module.AssemblyReferences.FirstOrDefault(reference => reference.Name == "ZsilBootstrap");
+            if (bootstrap == null)
+            {
+                bootstrap = new AssemblyNameReference("ZsilBootstrap", new Version(0, 0, 0, 0));
+                module.AssemblyReferences.Add(bootstrap);
+            }
+            var strings = new ArrayType(module.TypeSystem.String);
+            var helper = new TypeReference("ZsilBootstrap", "ZsilAssetNames", module, bootstrap);
+            var from = new MethodReference("From", strings, helper);
+            from.Parameters.Add(new ParameterDefinition(module.TypeSystem.Object));
+            var array = new TypeReference("Il2CppInterop.Runtime.InteropTypes.Arrays", "Il2CppStringArray", module, interop);
+            var create = new MethodReference(".ctor", module.TypeSystem.Void, array) { HasThis = true };
+            create.Parameters.Add(new ParameterDefinition(strings));
+
+            var names = new MethodDefinition(name, MethodAttributes.Public | MethodAttributes.HideBySig, array);
+            ILProcessor il = names.Body.GetILProcessor();
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Callvirt, load);
+            il.Emit(OpCodes.Callvirt, result);
+            il.Emit(OpCodes.Call, from);
+            il.Emit(OpCodes.Newobj, create);
+            il.Emit(OpCodes.Ret);
+            bundle.Methods.Add(names);
+            return true;
+        }
+
+        private static void FixRandom(string interopDir, ReaderParameters parameters)
+        {
+            string path = Path.Combine(interopDir, "UnityEngine.CoreModule.dll");
+            using var assembly = AssemblyDefinition.ReadAssembly(path, parameters);
+            TypeDefinition random = assembly.MainModule.GetType("UnityEngine.Random");
+            MethodDefinition range = FindSignature(random, "Range", "System.Single", "System.Single");
+            if (range == null || FindSignature(random, "RandomRange", "System.Single", "System.Single") != null) return;
+
+            var alias = new MethodDefinition("RandomRange",
+                MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig, range.ReturnType);
+            alias.Parameters.Add(new ParameterDefinition("min", ParameterAttributes.None, range.Parameters[0].ParameterType));
+            alias.Parameters.Add(new ParameterDefinition("max", ParameterAttributes.None, range.Parameters[1].ParameterType));
+            ILProcessor il = alias.Body.GetILProcessor();
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Call, range);
+            il.Emit(OpCodes.Ret);
+            random.Methods.Add(alias);
+            Save(assembly, path);
         }
 
         private static TypeDefinition ListElement(MethodDefinition method, int index)

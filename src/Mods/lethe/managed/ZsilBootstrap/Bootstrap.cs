@@ -313,7 +313,7 @@ namespace ZsilBootstrap
         public static string PrebuiltMarker(string metadata, string unityVersion)
         {
             long metadataSize = File.Exists(metadata) ? new FileInfo(metadata).Length : -1;
-            return (unityVersion ?? "") + "|" + metadataSize + "|v7";
+            return (unityVersion ?? "") + "|" + metadataSize + "|v8";
         }
 
         public static bool HasPrebuiltInterop(string metadata, string unityVersion, string interopDir)
