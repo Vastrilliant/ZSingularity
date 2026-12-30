@@ -305,6 +305,7 @@ namespace ZsilBootstrap
             bool changed = AddButton(module);
             changed |= AddScrollView(module, "UnityEngine.GUILayoutOption[]");
             changed |= AddScrollView(module, "Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppReferenceArray`1<UnityEngine.GUILayoutOption>");
+            changed |= AddStyleMargin(module);
             if (changed) Save(assembly, path);
         }
 
@@ -358,6 +359,40 @@ namespace ZsilBootstrap
             il.Emit(OpCodes.Call, target);
             il.Emit(OpCodes.Ret);
             layout.Methods.Add(scroll);
+            return true;
+        }
+
+        private static bool AddStyleMargin(ModuleDefinition module)
+        {
+            TypeDefinition style = module.GetType("UnityEngine.GUIStyle");
+            PropertyDefinition margin = style?.Properties.FirstOrDefault(property => property.Name == "margin");
+            if (margin?.GetMethod == null || style.Methods.Any(method => method.Name == "set_margin")) return false;
+
+            TypeDefinition offset = margin.PropertyType.Resolve();
+            var sides = new List<(MethodDefinition Get, MethodDefinition Set)>();
+            foreach (string side in new[] { "left", "right", "top", "bottom" })
+            {
+                MethodDefinition get = offset?.Methods.FirstOrDefault(method => method.Name == "get_" + side);
+                MethodDefinition set = offset?.Methods.FirstOrDefault(method => method.Name == "set_" + side);
+                if (get == null || set == null) return false;
+                sides.Add((get, set));
+            }
+
+            var setter = new MethodDefinition("set_margin",
+                MethodAttributes.Public | MethodAttributes.HideBySig | MethodAttributes.SpecialName, module.TypeSystem.Void);
+            setter.Parameters.Add(new ParameterDefinition("value", ParameterAttributes.None, margin.PropertyType));
+            ILProcessor il = setter.Body.GetILProcessor();
+            foreach (var side in sides)
+            {
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Call, margin.GetMethod);
+                il.Emit(OpCodes.Ldarg_1);
+                il.Emit(OpCodes.Callvirt, module.ImportReference(side.Get));
+                il.Emit(OpCodes.Callvirt, module.ImportReference(side.Set));
+            }
+            il.Emit(OpCodes.Ret);
+            style.Methods.Add(setter);
+            margin.SetMethod = setter;
             return true;
         }
 
