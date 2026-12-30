@@ -4,6 +4,8 @@ using System.Reflection;
 using System.Reflection.Emit;
 using HarmonyLib;
 using Il2CppInterop.Runtime;
+using Il2CppInterop.Runtime.InteropTypes;
+using Il2CppInterop.Runtime.Runtime;
 using Mono.Cecil;
 using Mono.Cecil.Cil;
 using MonoMod.Cil;
@@ -20,6 +22,10 @@ namespace ZsilBootstrap
         private static readonly List<ILHook> s_hooks = new List<ILHook>();
         private static ModuleBuilder s_module;
         private static Func<Type, Type> s_nativeType;
+        private static ConvertArgument s_convertArgument;
+        private static readonly Dictionary<IntPtr, IntPtr> s_placeholders = new Dictionary<IntPtr, IntPtr>();
+
+        private delegate void ConvertArgument(ILGenerator il, int argIndex, Type managedType, out LocalBuilder variable);
 
         public static void Install()
         {
@@ -28,7 +34,10 @@ namespace ZsilBootstrap
             s_nativeType = (Func<Type, Type>)Delegate.CreateDelegate(typeof(Func<Type, Type>), AccessTools.Method(helpers, "NativeType"));
 
             s_hooks.Add(new ILHook(AccessTools.Method(patcher, "GenerateNativeToManagedTrampoline"), UseStructParameters));
-            s_hooks.Add(new ILHook(AccessTools.Method(patcher, "EmitConvertArgumentToManaged"), UseArgumentAddress));
+            MethodInfo convert = AccessTools.Method(patcher, "EmitConvertArgumentToManaged");
+            s_hooks.Add(new ILHook(convert, UseArgumentAddress));
+            s_convertArgument = (ConvertArgument)Delegate.CreateDelegate(typeof(ConvertArgument), convert);
+            s_hooks.Add(new ILHook(AccessTools.Method(patcher, "GenerateNativeToManagedTrampoline"), GuardObjectPointers));
             Console.WriteLine("[ZsilBootstrap] trampoline ABI fix installed");
         }
 
@@ -60,6 +69,73 @@ namespace ZsilBootstrap
         }
 
         private static bool PassesStructsByPointer() => false;
+
+        private static void GuardObjectPointers(ILContext il)
+        {
+            MethodReference instance = il.Import(AccessTools.Method(typeof(ZsilTrampolineAbiFix), nameof(ConvertInstance)));
+            MethodReference parameter = il.Import(AccessTools.Method(typeof(ZsilTrampolineAbiFix), nameof(ConvertParameter)));
+            int replaced = 0;
+            foreach (Instruction instruction in il.Instrs)
+            {
+                if (instruction.OpCode != OpCodes.Call || !(instruction.Operand is MethodReference method) ||
+                    method.Name != "EmitConvertArgumentToManaged") continue;
+                instruction.Operand = replaced++ == 0 ? instance : parameter;
+            }
+            if (replaced != 2) throw new InvalidOperationException("argument conversions not found, matches=" + replaced);
+        }
+
+        private static void ConvertInstance(ILGenerator il, int argIndex, Type type, out LocalBuilder variable)
+        {
+            IntPtr klass = Il2CppClassPointerStore.GetNativeClassPointer(type);
+            if (IsStructWrapper(type))
+            {
+                variable = null;
+                il.Emit(System.Reflection.Emit.OpCodes.Ldc_I8, klass.ToInt64());
+                il.Emit(System.Reflection.Emit.OpCodes.Conv_I);
+                il.Emit(System.Reflection.Emit.OpCodes.Ldarg_S, argIndex);
+                il.Emit(System.Reflection.Emit.OpCodes.Call, AccessTools.Method(typeof(IL2CPP), nameof(IL2CPP.il2cpp_value_box)));
+                il.Emit(System.Reflection.Emit.OpCodes.Call,
+                    AccessTools.Method(typeof(Il2CppObjectPool), nameof(Il2CppObjectPool.Get)).MakeGenericMethod(type));
+                return;
+            }
+            il.Emit(System.Reflection.Emit.OpCodes.Ldarg_S, argIndex);
+            il.Emit(System.Reflection.Emit.OpCodes.Ldc_I8, klass.ToInt64());
+            il.Emit(System.Reflection.Emit.OpCodes.Conv_I);
+            il.Emit(System.Reflection.Emit.OpCodes.Call, AccessTools.Method(typeof(ZsilTrampolineAbiFix), nameof(InstanceOrPlaceholder)));
+            il.Emit(System.Reflection.Emit.OpCodes.Starg_S, argIndex);
+            s_convertArgument(il, argIndex, type, out variable);
+        }
+
+        private static void ConvertParameter(ILGenerator il, int argIndex, Type type, out LocalBuilder variable)
+        {
+            if (!type.IsByRef && !IsStructWrapper(type) && (type == typeof(string) || type.IsSubclassOf(typeof(Il2CppObjectBase))))
+            {
+                il.Emit(System.Reflection.Emit.OpCodes.Ldarg_S, argIndex);
+                il.Emit(System.Reflection.Emit.OpCodes.Call, AccessTools.Method(typeof(ZsilTrampolineAbiFix), nameof(ObjectOrNull)));
+                il.Emit(System.Reflection.Emit.OpCodes.Starg_S, argIndex);
+            }
+            s_convertArgument(il, argIndex, type, out variable);
+        }
+
+        private static bool IsObjectAddress(IntPtr pointer)
+        {
+            ulong address = unchecked((ulong)pointer.ToInt64());
+            return address >= 0x100000000UL && (address & 7) == 0;
+        }
+
+        private static IntPtr ObjectOrNull(IntPtr pointer) => IsObjectAddress(pointer) ? pointer : IntPtr.Zero;
+
+        private static IntPtr InstanceOrPlaceholder(IntPtr pointer, IntPtr klass)
+        {
+            if (IsObjectAddress(pointer)) return pointer;
+            lock (s_placeholders)
+            {
+                if (s_placeholders.TryGetValue(klass, out IntPtr placeholder)) return placeholder;
+                placeholder = IL2CPP.il2cpp_object_new(klass);
+                IL2CPP.il2cpp_gchandle_new(placeholder, false);
+                return s_placeholders[klass] = placeholder;
+            }
+        }
 
         private static Type ParameterNativeType(Type type)
         {
