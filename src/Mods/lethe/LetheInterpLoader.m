@@ -833,6 +833,7 @@ static void LMRunOnAttachedThread(dispatch_block_t work) {
     }
     gStaticDllsLoaded = YES;
     [self prepareLethePaths];
+    [LetheMods linkStaticMods];
     NSArray<NSString *> *paths = [self staticDllPaths];
     if ([self startMonoIfAvailable]) {
         gMonoAssemblies = [NSMutableArray array];

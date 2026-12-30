@@ -8,6 +8,7 @@ extern NSNotificationName const ZSLetheModsDidChangeNotification;
 
 + (NSArray<NSDictionary *> *)mods;
 + (NSArray<NSString *> *)importModsAtURL:(NSURL *)url;
++ (void)linkStaticMods;
 + (void)setEnabled:(BOOL)enabled forModID:(NSString *)modID;
 + (void)deleteModID:(NSString *)modID;
 + (NSString *)statusForMod:(NSDictionary *)mod;

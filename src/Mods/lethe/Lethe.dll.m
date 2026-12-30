@@ -26,6 +26,7 @@ static NSString * const kLMStoredDlls = @"dlls";
 static NSString * const kLMMotionsFolder = @"custom_motions";
 static NSString * const kLMAppearancesFolder = @"motion_appearances";
 static NSString * const kLMStoredMotions = @"motions";
+static NSString * const kLMStoredSource = @"_source";
 static const NSTimeInterval kLMUploadTimeout = 10;
 
 static NSUInteger gGeneration = 1;
@@ -105,6 +106,11 @@ static NSString *LMRoot(void) {
     NSString *root = [support stringByAppendingPathComponent:@"ZSLethe/Mods"];
     [NSFileManager.defaultManager createDirectoryAtPath:root withIntermediateDirectories:YES attributes:nil error:nil];
     return root;
+}
+
+static NSString *LMStaticModsRoot(void) {
+    NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    return [documents stringByAppendingPathComponent:@"LetheStatic/Lethe/mods"];
 }
 
 static NSString *LMInfoPath(NSString *modID) {
@@ -775,6 +781,7 @@ static void LMInstallSpriteHooks(void) {
 }
 
 static void LMChanged(void) {
+    [LetheMods linkStaticMods];
     @synchronized (gContent) {
         [gContent removeAllObjects];
     }
@@ -791,6 +798,31 @@ static void LMChanged(void) {
 }
 
 @implementation LetheMods
+
++ (void)linkStaticMods {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *target = LMStaticModsRoot();
+    [fm createDirectoryAtPath:target withIntermediateDirectories:YES attributes:nil error:nil];
+    for (NSString *name in [fm contentsOfDirectoryAtPath:target error:nil]) {
+        NSString *path = [target stringByAppendingPathComponent:name];
+        NSString *destination = [fm destinationOfSymbolicLinkAtPath:path error:nil];
+        if ([destination containsString:@"/ZSLethe/Mods/"]) [fm removeItemAtPath:path error:nil];
+    }
+    NSUInteger linked = 0;
+    for (NSDictionary *mod in [self mods]) {
+        if (![mod[@"enabled"] boolValue]) continue;
+        NSString *source = [[LMRoot() stringByAppendingPathComponent:mod[@"id"]] stringByAppendingPathComponent:kLMStoredSource];
+        if (![fm fileExistsAtPath:source]) {
+            if (![mod[@"dlls"] unsignedIntegerValue]) ZLog(@"[Lethe] %@ was imported by an older build, import it again for Lethe.dll to see it", mod[@"name"]);
+            continue;
+        }
+        NSString *name = [mod[@"name"] stringByReplacingOccurrencesOfString:@"/" withString:@"_"];
+        NSError *error = nil;
+        if ([fm createSymbolicLinkAtPath:[target stringByAppendingPathComponent:name] withDestinationPath:source error:&error]) linked++;
+        else ZLog(@"[Lethe] could not link %@ for Lethe.dll: %@", name, error.localizedDescription);
+    }
+    ZLog(@"[Lethe] %lu mod(s) linked into %@", (unsigned long)linked, target);
+}
 
 + (NSArray<NSDictionary *> *)mods {
     NSMutableArray<NSDictionary *> *mods = [NSMutableArray array];
@@ -960,6 +992,25 @@ static void LMChanged(void) {
         else [mod[@"files"] addObject:@{@"folder": folder, @"kind": kind ?: kLMStoredLocale, @"path": path}];
     }
 
+    for (NSString *relative in [fm enumeratorAtPath:source]) {
+        NSString *path = [source stringByAppendingPathComponent:relative];
+        BOOL directory = NO;
+        if (![fm fileExistsAtPath:path isDirectory:&directory] || directory) continue;
+
+        NSArray<NSString *> *parts = prefix ? [@[prefix] arrayByAddingObjectsFromArray:relative.pathComponents] : relative.pathComponents;
+        if ([parts containsObject:@"__MACOSX"] || [parts.lastObject hasPrefix:@"."]) continue;
+        if ([parts.lastObject.pathExtension caseInsensitiveCompare:@"dll"] == NSOrderedSame) continue;
+        for (NSUInteger depth = parts.count; depth-- > 0;) {
+            NSString *root = [[parts subarrayWithRange:NSMakeRange(0, depth)] componentsJoinedByString:@"/"];
+            NSMutableDictionary *mod = found[root];
+            if (!mod) continue;
+            NSString *inside = [[parts subarrayWithRange:NSMakeRange(depth, parts.count - depth)] componentsJoinedByString:@"/"];
+            if (!mod[@"source"]) mod[@"source"] = [NSMutableArray array];
+            [mod[@"source"] addObject:@{@"path": path, @"relative": inside}];
+            break;
+        }
+    }
+
     if (!found.count) [lines addObject:[NSString stringWithFormat:@"%@: no Lethe mod found (expected custom_* folders or .dll files)", url.lastPathComponent]];
 
     for (NSDictionary *mod in found.allValues) {
@@ -968,7 +1019,7 @@ static void LMChanged(void) {
             [lines addObject:[NSString stringWithFormat:@"%@: broken JSON in %@", name, [mod[@"errors"] componentsJoinedByString:@", "]]];
             continue;
         }
-        if (![mod[@"files"] count]) {
+        if (![mod[@"files"] count] && ![mod[@"source"] count]) {
             [lines addObject:[NSString stringWithFormat:@"%@: not supported yet (%@)", name,
                               [[mod[@"unsupported"] allObjects] componentsJoinedByString:@", "]]];
             continue;
@@ -1003,6 +1054,11 @@ static void LMChanged(void) {
             NSString *target = [folder stringByAppendingPathComponent:stored];
             copied = [fm copyItemAtPath:file[@"path"] toPath:target error:nil] && copied;
             kinds[kind] = @(number + 1);
+        }
+        for (NSDictionary *file in mod[@"source"]) {
+            NSString *stored = [[destination stringByAppendingPathComponent:kLMStoredSource] stringByAppendingPathComponent:file[@"relative"]];
+            [fm createDirectoryAtPath:stored.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+            copied = [fm copyItemAtPath:file[@"path"] toPath:stored error:nil] && copied;
         }
         NSNumber *texts = kinds[kLMStoredLocale] ?: @0;
         [kinds removeObjectForKey:kLMStoredLocale];
