@@ -25,6 +25,7 @@ namespace ZsilBootstrap
             FixReferences(interopDir, parameters, renamed);
             FixWebRequest(interopDir, parameters);
             FixImgui(interopDir, parameters);
+            FixAssetBundle(interopDir, parameters);
         }
 
         private static Dictionary<string, (string Namespace, string Name)> FixGameAssembly(string interopDir, ReaderParameters parameters)
@@ -54,7 +55,15 @@ namespace ZsilBootstrap
             MethodDefinition announcer = FindMethod(module, "UserAnnouncerData", "UpdateData");
             Rename(module, ParameterType(announcer, 0), "Server", "AnnouncerFormat", renamed);
 
+            MethodDefinition preset = FindMethod(module, "UserAnnouncerData", "SetAnnouncerPreset");
+            Rename(module, preset?.ReturnType.Resolve(), "Server", "AnnouncerPresetFormat", renamed);
+            MethodDefinition enterStage = FindMethod(module, "GlobalGameManager", "EnterStageWithoutPartData");
+            Rename(module, ListElement(enterStage, 4), "Server", "AbnormalityUnlockInformationFormat", renamed);
+            MethodDefinition createEnemy = FindMethod(module, "BattleObjectManager", "CreateEnemyUnit");
+            Rename(module, ParameterType(createEnemy, 5), "Server", "SaveDataForEach", renamed);
+
             FixStaticData(module, renamed);
+            AddStaticDataAdder(module);
 
             Save(assembly, path);
             return renamed;
@@ -107,6 +116,141 @@ namespace ZsilBootstrap
                     Rename(module, type, StaticData, "LegacyStaticDataJson", renamed);
                 }
             }
+        }
+
+        private static void AddStaticDataAdder(ModuleDefinition module)
+        {
+            TypeDefinition type = module.GetType(StaticData, "StringStaticDataJson");
+            PropertyDefinition texts = type?.Properties.FirstOrDefault(property => property.Name == "_textList");
+            if (texts?.GetMethod == null || type.Methods.Any(method => method.Name == "AddData")) return;
+
+            var list = (GenericInstanceType)texts.PropertyType;
+            MethodDefinition source = list.ElementType.Resolve().Methods.First(method => method.Name == "Add" && method.Parameters.Count == 1);
+            var add = new MethodReference("Add", module.TypeSystem.Void, list) { HasThis = true };
+            add.Parameters.Add(new ParameterDefinition(source.Parameters[0].ParameterType));
+
+            var adder = new MethodDefinition("AddData",
+                MethodAttributes.Public | MethodAttributes.HideBySig, module.TypeSystem.Void);
+            adder.Parameters.Add(new ParameterDefinition("dataString", ParameterAttributes.None, module.TypeSystem.String));
+            ILProcessor il = adder.Body.GetILProcessor();
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Call, texts.GetMethod);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Callvirt, add);
+            il.Emit(OpCodes.Ret);
+            type.Methods.Add(adder);
+        }
+
+        private static void FixAssetBundle(string interopDir, ReaderParameters parameters)
+        {
+            string path = Path.Combine(interopDir, "UnityEngine.AssetBundleModule.dll");
+            using var assembly = AssemblyDefinition.ReadAssembly(path, parameters);
+            ModuleDefinition module = assembly.MainModule;
+            bool changed = AddLoadFromFile(module);
+            changed |= AddLoadAsset(module);
+            changed |= AddGenericLoadAsset(module);
+            if (changed) Save(assembly, path);
+        }
+
+        private static bool AddLoadFromFile(ModuleDefinition module)
+        {
+            TypeDefinition bundle = module.GetType("UnityEngine.AssetBundle");
+            MethodDefinition load = FindSignature(bundle, "LoadFromFileAsync", "System.String", "System.UInt32");
+            MethodDefinition result = module.GetType("UnityEngine.AssetBundleCreateRequest")?.Methods.FirstOrDefault(method => method.Name == "get_assetBundle");
+            if (load == null || result == null || FindSignature(bundle, "LoadFromFile", "System.String", "System.UInt32") != null) return false;
+
+            var sync = new MethodDefinition("LoadFromFile",
+                MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig, bundle);
+            sync.Parameters.Add(new ParameterDefinition("path", ParameterAttributes.None, load.Parameters[0].ParameterType));
+            sync.Parameters.Add(new ParameterDefinition("crc", ParameterAttributes.None, load.Parameters[1].ParameterType));
+            ILProcessor il = sync.Body.GetILProcessor();
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Call, load);
+            il.Emit(OpCodes.Callvirt, result);
+            il.Emit(OpCodes.Ret);
+            bundle.Methods.Add(sync);
+            return true;
+        }
+
+        private static bool AddLoadAsset(ModuleDefinition module)
+        {
+            TypeDefinition bundle = module.GetType("UnityEngine.AssetBundle");
+            MethodDefinition load = bundle?.Methods.FirstOrDefault(method => method.Name == "LoadAssetAsync" &&
+                !method.HasGenericParameters && method.Parameters.Count == 2);
+            MethodDefinition result = module.GetType("UnityEngine.AssetBundleRequest")?.Methods.FirstOrDefault(method => method.Name == "get_asset");
+            if (load == null || result == null || bundle.Methods.Any(method => method.Name == "LoadAsset" && method.Parameters.Count == 2)) return false;
+
+            var sync = new MethodDefinition("LoadAsset",
+                MethodAttributes.Public | MethodAttributes.HideBySig, result.ReturnType);
+            sync.Parameters.Add(new ParameterDefinition("name", ParameterAttributes.None, load.Parameters[0].ParameterType));
+            sync.Parameters.Add(new ParameterDefinition("type", ParameterAttributes.None, load.Parameters[1].ParameterType));
+            ILProcessor il = sync.Body.GetILProcessor();
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Ldarg_2);
+            il.Emit(OpCodes.Call, load);
+            il.Emit(OpCodes.Callvirt, result);
+            il.Emit(OpCodes.Ret);
+            bundle.Methods.Add(sync);
+            return true;
+        }
+
+        private static bool AddGenericLoadAsset(ModuleDefinition module)
+        {
+            TypeDefinition bundle = module.GetType("UnityEngine.AssetBundle");
+            MethodDefinition load = bundle?.Methods.FirstOrDefault(method => method.Name == "LoadAssetAsync" &&
+                method.HasGenericParameters && method.Parameters.Count == 1);
+            MethodDefinition result = module.GetType("UnityEngine.AssetBundleRequest")?.Methods.FirstOrDefault(method => method.Name == "get_asset");
+            if (load == null || result == null || bundle.Methods.Any(method => method.Name == "LoadAsset" && method.HasGenericParameters)) return false;
+
+            TypeDefinition objectBase = result.ReturnType.Resolve();
+            while (objectBase != null && objectBase.Name != "Il2CppObjectBase") objectBase = objectBase.BaseType?.Resolve();
+            MethodDefinition cast = objectBase?.Methods.FirstOrDefault(method => method.Name == "TryCast" && method.HasGenericParameters);
+            if (cast == null) return false;
+
+            var sync = new MethodDefinition("LoadAsset",
+                MethodAttributes.Public | MethodAttributes.HideBySig, module.TypeSystem.Void);
+            var argument = new GenericParameter("T", sync);
+            foreach (GenericParameterConstraint constraint in cast.GenericParameters[0].Constraints)
+            {
+                argument.Constraints.Add(new GenericParameterConstraint(module.ImportReference(constraint.ConstraintType)));
+            }
+            sync.GenericParameters.Add(argument);
+            sync.ReturnType = argument;
+            sync.Parameters.Add(new ParameterDefinition("name", ParameterAttributes.None, load.Parameters[0].ParameterType));
+
+            var typedLoad = new GenericInstanceMethod(load);
+            typedLoad.GenericArguments.Add(argument);
+            var typedCast = new GenericInstanceMethod(module.ImportReference(cast));
+            typedCast.GenericArguments.Add(argument);
+
+            sync.Body.InitLocals = true;
+            var missing = new VariableDefinition(argument);
+            sync.Body.Variables.Add(missing);
+            ILProcessor il = sync.Body.GetILProcessor();
+            Instruction empty = il.Create(OpCodes.Pop);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Call, typedLoad);
+            il.Emit(OpCodes.Callvirt, result);
+            il.Emit(OpCodes.Dup);
+            il.Emit(OpCodes.Brfalse, empty);
+            il.Emit(OpCodes.Callvirt, typedCast);
+            il.Emit(OpCodes.Ret);
+            il.Append(empty);
+            il.Emit(OpCodes.Ldloc, missing);
+            il.Emit(OpCodes.Ret);
+            bundle.Methods.Add(sync);
+            return true;
+        }
+
+        private static TypeDefinition ListElement(MethodDefinition method, int index)
+        {
+            return method != null && method.Parameters.Count > index &&
+                   method.Parameters[index].ParameterType is GenericInstanceType list && list.GenericArguments.Count == 1
+                ? list.GenericArguments[0].Resolve()
+                : null;
         }
 
         private static void FixReferences(string interopDir, ReaderParameters parameters,
