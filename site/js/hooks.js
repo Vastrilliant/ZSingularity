@@ -1,4 +1,5 @@
 import { LETHE_SITES } from "./lethe-sites.js";
+import { resolveMethods } from "./il2cpp.js";
 
 const ARM64 = 0x0100000c;
 const STUB_WORDS = 3;
@@ -482,7 +483,7 @@ async function findInteropTargets(read, segments, text) {
   return targets.map(([name, va]) => [name, va && sizeOf(va) >= 16 ? vaToOff(segments, va) : null]);
 }
 
-export async function findHookSites(read, onProgress, skip = new Set()) {
+export async function findHookSites(read, onProgress, skip = new Set(), metadata = null) {
   if (new Uint8Array(new Uint32Array([1]).buffer)[0] !== 1) return { status: "unsupported" };
   const segments = await layout(read);
   if (!segments) return { status: "missing" };
@@ -576,20 +577,34 @@ export async function findHookSites(read, onProgress, skip = new Set()) {
   }
 
   const taken = new Set(sites.map((h) => h.offset));
-  let stale = 0;
-  for (const [name, va, size, hex] of LETHE_SITES) {
-    if (skip.has(name)) continue;
-    const offset = vaToOff(segments, va);
-    if (offset === null) { stale++; continue; }
-    if (taken.has(offset)) continue;
-    if (await existingCave(read, segments, text, offset)) { already.push(name); continue; }
-    const expected = hexWords(hex);
-    const current = await read(offset, Math.max(4, expected.length * 4));
-    if (!expected.length || expected.some((w, i) => u32(current, i * 4) !== w)) { stale++; continue; }
-    const count = size >= STUB_WORDS * 4 ? STUB_WORDS : 1;
-    sites.push({ name, offset, words: Array.from(expected.slice(0, count)) });
+  const wanted = LETHE_SITES.filter((name) => !skip.has(name));
+  let resolved = null;
+  if (wanted.length) {
+    if (!metadata) problems.push("Lethe sites need global-metadata.dat");
+    else {
+      try {
+        resolved = await resolveMethods(read, segments, metadata, wanted);
+      } catch (e) {
+        problems.push(e.message);
+      }
+    }
   }
-  if (stale) problems.push(stale + " Lethe sites do not match this game build, regenerate lethe-sites.js");
+  const starts = resolved ? await functionStarts(read, segments, text) : [];
+  const next = new Map(starts.map((va, i) => [va, starts[i + 1]]));
+  for (const name of resolved ? wanted : []) {
+    const addresses = resolved.get(name);
+    if (!addresses) { problems.push(name + ": not found"); continue; }
+    for (const va of addresses) {
+      const offset = vaToOff(segments, va);
+      if (offset === null || !next.get(va)) { problems.push(name + ": not a function start"); continue; }
+      if (taken.has(offset)) continue;
+      taken.add(offset);
+      if (await existingCave(read, segments, text, offset)) { already.push(name); continue; }
+      const count = next.get(va) - va >= STUB_WORDS * 4 ? STUB_WORDS : 1;
+      const entry = await read(offset, count * 4);
+      sites.push({ name, offset, words: Array.from({ length: count }, (_, i) => u32(entry, i * 4)) });
+    }
+  }
 
   for (const hit of sites) {
     const { name } = hit;

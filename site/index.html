@@ -53,7 +53,7 @@ details { margin-left: 30px; clear: both; } summary { cursor: pointer; color: va
 <h1>ZSingularity</h1>
 <p class="tag">on-device injector</p>
 <section>
-<label class="drop" id="drop"><strong id="pickTitle">Import binary</strong><input type="file" id="file"></label>
+<label class="drop" id="drop"><strong id="pickTitle">Import binary</strong><input type="file" id="file" multiple></label>
 <div class="row"><select id="channel" aria-label="Channel"><option value="release">Release</option><option value="nightly">Nightly</option></select><select id="version" aria-label="Version"></select></div>
 <button class="btn main" id="go" disabled>Inject</button>
 <div class="ver" id="ver">Loading…</div>
@@ -207,10 +207,17 @@ $("version").addEventListener("change", async (e) => {
   refresh();
 });
 
-async function setFile(f) {
-  state.file = f || null;
+async function setFiles(list) {
+  let f = null;
+  state.metadata = null;
+  for (const item of list) {
+    const magic = new Uint8Array(await item.slice(0, 4).arrayBuffer());
+    if (magic[0] === 0xaf && magic[1] === 0x1b && magic[2] === 0xb1 && magic[3] === 0xfa) state.metadata = item;
+    else f = item;
+  }
+  state.file = f;
   state.kind = null;
-  $("pickTitle").textContent = f ? f.name : "Import binary";
+  $("pickTitle").textContent = f ? f.name + (state.metadata ? " + " + state.metadata.name : "") : "Import binary";
   $("drop").classList.toggle("has-file", !!f);
   refresh();
   if (!f) return;
@@ -222,14 +229,14 @@ async function setFile(f) {
   refresh();
 }
 
-$("file").addEventListener("change", (e) => setFile(e.target.files[0]));
+$("file").addEventListener("change", (e) => setFiles([...e.target.files]));
 const drop = $("drop");
 drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("over"); });
 drop.addEventListener("dragleave", () => drop.classList.remove("over"));
 drop.addEventListener("drop", (e) => {
   e.preventDefault();
   drop.classList.remove("over");
-  if (e.dataTransfer.files[0]) setFile(e.dataTransfer.files[0]);
+  if (e.dataTransfer.files[0]) setFiles([...e.dataTransfer.files]);
 });
 
 async function sha256Hex(buf) {
@@ -281,6 +288,7 @@ async function runBinary() {
     let lastStage = "";
     const res = await patchBinary(state.file, {
       ...config(),
+      metadata: state.metadata,
       onLog: (msg, cls) => log("  " + msg, cls),
       onProgress(stage, f) {
         const [a, b] = STAGE_SPAN[stage] || [0, 1];

@@ -3,7 +3,7 @@ import glob,re,collections,json
 import tree_sitter_c_sharp as cs
 from tree_sitter import Language,Parser
 P=Parser(Language(cs.language()))
-DUMP,LETHE,MSS,MOTIONS,TEXT,IL2CPP,OUT=sys.argv[1:8]
+DUMP,LETHE,MSS,MOTIONS,OUT=sys.argv[1:6]
 roots={"Lethe":LETHE,"MSS":MSS,"motions":MOTIONS}
 def walk(n):
     yield n
@@ -130,21 +130,8 @@ for c in classes:
     for x in multi:
         targets.setdefault(x[2],{'size':x[3],'names':set(),'src':set()});targets[x[2]]['names'].add(c['name']+'.'+x[0]);targets[x[2]]['src'].add('Lethe')
 
-targets.setdefault(0x85b0ab8,{'size':0x88,'names':set(),'src':set()})
-targets[0x85b0ab8]['names'].add('System.Type.GetType(string)')
+names={sorted(v['names'])[0] for v in targets.values()}|{'System.Type.GetType(string)','LoginSceneManager.Start()'}
 bad=[b for b in bad if b[2]!='GetType']
-targets.setdefault(0x2aef510,{'size':0x6a8,'names':set(),'src':set()})
-targets[0x2aef510]['names'].add('LoginSceneManager.Start()')
-il=open(IL2CPP,'rb').read();tx=open(TEXT,'rb').read()
-IL_BASE,TEXT_BASE=0x1e6d928,0x4100
-def word(va):
-    b,o=(il,va-IL_BASE) if va>=IL_BASE else (tx,va-TEXT_BASE)
-    return int.from_bytes(b[o:o+4],'little')
-rows=[]
-for va,v in sorted(targets.items()):
-    words=[word(va+i*4) for i in range(min(6,v['size']//4))]
-    patched=len(words)>2 and words[0]&0x9f00001f==0x90000010 and words[2]==0xd61f0200
-    rows.append('  [%s, 0x%x, %d, "%s"],'%(json.dumps(sorted(v['names'])[0]),va,v['size'],'' if patched else ''.join('%08x'%w for w in words)))
-open(OUT,'w').write('export const LETHE_SITES = [\n'+'\n'.join(rows)+'\n];\n')
-print(len(rows),'sites')
+open(OUT,'w').write('export const LETHE_SITES = [\n'+''.join('  %s,\n'%json.dumps(n) for n in sorted(names))+'];\n')
+print(len(names),'sites')
 for b in bad: print('unresolved',b[0],b[1]+'.'+b[2],b[3])

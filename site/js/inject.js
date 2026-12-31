@@ -20,6 +20,7 @@ const SIGNATURE_VALUE = "ZSPortal.v1";
 const DYLIB_NAME = "ZSingularity.dylib";
 const DYLIB_REF = "@executable_path/Frameworks/" + DYLIB_NAME;
 const UNITY_FRAMEWORK = "/Frameworks/UnityFramework.framework/UnityFramework";
+const GLOBAL_METADATA = "/Data/Managed/Metadata/global-metadata.dat";
 
 function metaOf(e) {
   return { versionMadeBy: e.versionMadeBy, time: e.time, date: e.date, intAttr: e.intAttr, extAttr: e.extAttr };
@@ -145,7 +146,11 @@ export async function inject(ipa, payload, opts = {}) {
   const finders = [];
   if (opts.patchIap !== false) finders.push({ id: "iap", find: findIapSite });
   if (opts.patchLocalize !== false) finders.push({ id: "localize", find: findLocalizeSite });
-  if (opts.patchHooks !== false) finders.push({ id: "hooks", find: (read, report) => findHookSites(read, report, new Set(opts.skipHooks)) });
+  if (opts.patchHooks !== false) {
+    const entry = zip.entries.find((e) => e.name === appDir + GLOBAL_METADATA);
+    const metadata = entry ? await readEntryBytes(ipa, entry) : null;
+    finders.push({ id: "hooks", find: (read, report) => findHookSites(read, report, new Set(opts.skipHooks), metadata) });
+  }
   if (finders.length) {
     const fwEntry = zip.entries.find((e) => e.name === appDir + UNITY_FRAMEWORK);
     if (!fwEntry) {
@@ -318,7 +323,10 @@ export async function patchBinary(file, opts = {}) {
   const finders = [];
   if (opts.patchIap !== false) finders.push({ id: "iap", find: findIapSite });
   if (opts.patchLocalize !== false) finders.push({ id: "localize", find: findLocalizeSite });
-  if (opts.patchHooks !== false) finders.push({ id: "hooks", find: (read, report) => findHookSites(read, report, new Set(opts.skipHooks)) });
+  if (opts.patchHooks !== false) {
+    const metadata = opts.metadata ? new Uint8Array(await opts.metadata.arrayBuffer()) : null;
+    finders.push({ id: "hooks", find: (read, report) => findHookSites(read, report, new Set(opts.skipHooks), metadata) });
+  }
   progress("Patching binary", 0);
   const r = await patchRawFile(file, finders, { progress, log });
   const status = {};
