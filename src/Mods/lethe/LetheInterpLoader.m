@@ -33,6 +33,7 @@ static NSString * const kDllFolder = @"dlls";
 static NSString * const kDllModsEnabledKey = @"ZSDllModsEnabled";
 static NSString * const kMTCustomScriptsEnabledKey = @"ZSMTCustomScriptsEnabled";
 static NSString * const kMTCustomScriptsName = @"MTCustomScripts";
+static NSMutableDictionary<NSString *, NSString *> *gDllStatus;
 static NSString * const kDllUpdateBase = @"https://api.lethelc.site/";
 static NSString * const kRuntimeFolder = @"LetheInterp/runtime";
 
@@ -467,24 +468,51 @@ static void LMRunOnAttachedThread(dispatch_block_t work) {
     }
 }
 
-+ (void)runMonoEntryPoints:(void *)assembly {
++ (void)setStatus:(NSString *)status forDll:(NSString *)path {
+    @synchronized (self) {
+        if (!gDllStatus) gDllStatus = [NSMutableDictionary dictionary];
+        gDllStatus[path] = status;
+    }
+    ZLog(@"[LetheInterp] DLL mod %@: %@", path.lastPathComponent, status);
+}
+
++ (NSArray<NSString *> *)dllStatusLinesForMod:(NSDictionary *)mod {
+    NSMutableArray<NSString *> *lines = [NSMutableArray array];
+    for (NSString *path in [self dllPathsInMod:mod]) {
+        NSString *status = nil;
+        @synchronized (self) {
+            status = gDllStatus[path];
+        }
+        [lines addObject:[NSString stringWithFormat:@"%@: %@", path.lastPathComponent, status ?: @"not loaded this launch"]];
+    }
+    return lines;
+}
+
++ (BOOL)isMTCustomScripts:(NSString *)path {
+    return [path.lastPathComponent rangeOfString:kMTCustomScriptsName options:NSCaseInsensitiveSearch].location != NSNotFound;
+}
+
++ (NSString *)runMonoEntryPoints:(void *)assembly {
     ZsilMonoEntry *entries = NULL;
     int count = 0;
     int status = zsil_mono_find_entries(assembly, &entries, &count);
     const char *asmName = zsil_mono_assembly_name(assembly);
     if (status != ZSIL_MONO_OK) {
         ZLog(@"[LetheInterp] %s: could not list entry points: status %d %s", asmName ? asmName : "?", status, zsil_mono_last_error());
-        return;
+        return @"loaded, but its entry points could not be listed";
     }
+    NSString *result = count ? @"loaded and started" : @"loaded, no entry point found";
     for (int i = 0; i < count; i++) {
         NSString *label = [NSString stringWithFormat:@"%s.%s", entries[i].typeName, entries[i].methodName];
         ZLog(@"[LetheInterp] running %@", label);
         int ist = zsil_mono_invoke_entry(assembly, &entries[i]);
         if (ist != ZSIL_MONO_OK) {
             ZLog(@"[LetheInterp] %@: status %d %s", label, ist, zsil_mono_last_error());
+            result = [NSString stringWithFormat:@"loaded, but %@ failed", label];
         }
     }
     zsil_mono_free_entries(entries);
+    return result;
 }
 
 + (ZsilVm *)sharedVm {
@@ -909,41 +937,51 @@ static void LMRunOnAttachedThread(dispatch_block_t work) {
             }
             ZLog(@"[LetheInterp] using IL interpreter");
         }
+        NSMutableArray<NSString *> *first = [NSMutableArray array];
+        NSMutableArray<NSString *> *rest = [NSMutableArray array];
         for (NSDictionary *mod in [LetheMods mods]) {
             if (![mod[@"enabled"] boolValue]) continue;
             for (NSString *path in [self dllPathsInMod:mod]) {
-                if ([path.lastPathComponent containsString:kMTCustomScriptsName] && ![self mTCustomScriptsEnabled]) {
-                    ZLog(@"[LetheInterp] skipping %@ (MTCustomScripts toggle off)", path.lastPathComponent);
+                [([self isMTCustomScripts:path] ? first : rest) addObject:path];
+            }
+        }
+        ZLog(@"[LetheInterp] %lu DLL mod file(s) in enabled mods, MTCustomScripts %@",
+             (unsigned long)(first.count + rest.count), first.count ? @"present" : @"not present");
+        NSMutableArray<NSString *> *loadedPaths = [NSMutableArray array];
+        NSMutableArray<NSValue *> *loaded = [NSMutableArray array];
+        for (NSString *path in [first arrayByAddingObjectsFromArray:rest]) {
+            if ([self isMTCustomScripts:path] && ![self mTCustomScriptsEnabled]) {
+                [self setStatus:@"skipped, Run MTCustomScripts is off" forDll:path];
+                continue;
+            }
+            if (mono) {
+                void *assembly = zsil_mono_load_assembly(path.UTF8String);
+                if (!assembly) {
+                    [self setStatus:[NSString stringWithFormat:@"load failed: %s", zsil_mono_last_error()] forDll:path];
                     continue;
                 }
-                if (mono) {
-                    void *assembly = zsil_mono_load_assembly(path.UTF8String);
-                    if (!assembly) {
-                        ZLog(@"[LetheInterp] %@: load failed: %s", path.lastPathComponent, zsil_mono_last_error());
-                        continue;
-                    }
-                    const char *name = zsil_mono_assembly_name(assembly);
-                    [gMonoAssemblies addObject:[NSValue valueWithPointer:assembly]];
-                    ZLog(@"[LetheInterp] loaded %s (%@)", name ? name : "?", mod[@"name"] ?: @"?");
-                } else {
-                    ZsilAssembly *assembly = NULL;
-                    ZsilStatus status = zsil_vm_load_assembly(gVm, path.UTF8String, &assembly);
-                    if (status != ZSIL_OK || !assembly) {
-                        ZLog(@"[LetheInterp] %@: load failed %d %s", path.lastPathComponent, (int)status, gVm->error);
-                        continue;
-                    }
-                    const char *name = zsil_assembly_name(assembly);
-                    if (name && [self hasLoadedAssemblyNamed:name]) {
-                        ZLog(@"[LetheInterp] %@: duplicate assembly %s, using the latest copy", path.lastPathComponent, name);
-                    }
-                    [gAssemblies addObject:[NSValue valueWithPointer:assembly]];
-                    ZLog(@"[LetheInterp] loaded %s (%@)", name ? name : "?", mod[@"name"] ?: @"?");
+                NSValue *box = [NSValue valueWithPointer:assembly];
+                [gMonoAssemblies addObject:box];
+                [loaded addObject:box];
+                [loadedPaths addObject:path];
+            } else {
+                ZsilAssembly *assembly = NULL;
+                ZsilStatus status = zsil_vm_load_assembly(gVm, path.UTF8String, &assembly);
+                if (status != ZSIL_OK || !assembly) {
+                    [self setStatus:[NSString stringWithFormat:@"load failed: %d %s", (int)status, gVm->error] forDll:path];
+                    continue;
                 }
+                [gAssemblies addObject:[NSValue valueWithPointer:assembly]];
+                [self setStatus:@"loaded" forDll:path];
             }
         }
         if (mono) {
-            NSArray<NSValue *> *assemblies = [gMonoAssemblies copy];
-            for (NSValue *box in assemblies) [self runMonoEntryPoints:box.pointerValue];
+            for (NSValue *box in [gMonoAssemblies copy]) {
+                if (![loaded containsObject:box]) [self runMonoEntryPoints:box.pointerValue];
+            }
+            for (NSUInteger i = 0; i < loaded.count; i++) {
+                [self setStatus:[self runMonoEntryPoints:loaded[i].pointerValue] forDll:loadedPaths[i]];
+            }
         } else {
             NSArray<NSValue *> *assemblies = [gAssemblies copy];
             for (NSValue *box in assemblies) [self runEntryPointsInAssembly:(ZsilAssembly *)box.pointerValue vm:gVm];

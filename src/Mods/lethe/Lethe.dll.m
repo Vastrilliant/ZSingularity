@@ -1149,7 +1149,8 @@ static void LMChanged(void) {
     if (dlls) {
         [lines addObject:[NSString stringWithFormat:@"DLL mods (%lu file%@)", (unsigned long)dlls, dlls == 1 ? @"" : @"s"]];
         if ([mod[@"enabled"] boolValue]) {
-            [lines addObject:[LetheInterpLoader dllModsEnabled] ? @"Loaded at launch by the interpreter" : @"Disabled in settings"];
+            if ([LetheInterpLoader dllModsEnabled]) [lines addObjectsFromArray:[LetheInterpLoader dllStatusLinesForMod:mod]];
+            else [lines addObject:@"Disabled in settings"];
         }
     }
     NSUInteger motions = [mod[@"motions"] unsignedIntegerValue];

@@ -21,6 +21,7 @@ typedef void (^ZSLetheDllUpdateCompletion)(NSArray<NSDictionary *> * _Nullable u
 + (void)checkForDllUpdatesWithCompletion:(ZSLetheDllUpdateCompletion)completion;
 + (void)installDllUpdatesWithCompletion:(void (^)(BOOL success, NSString *message))completion;
 + (void)startDllLoading;
++ (NSArray<NSString *> *)dllStatusLinesForMod:(NSDictionary *)mod;
 
 @end
 
